@@ -65,6 +65,14 @@ fn main() {
     if let ["start-runner", name] = words.as_slice() {
         std::process::exit(i32::from(runner::start_and_leave(name).is_err()));
     }
+    // `assay doctor | head -3`: whoever reads has heard enough, and that is no crash.
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload_as_str().is_some_and(|t| t.starts_with("failed printing to stdout")) {
+            std::process::exit(1);
+        }
+        usual(info);
+    }));
     match commands::run(&words) {
         Ok(code) => std::process::exit(code),
         Err(why) => {

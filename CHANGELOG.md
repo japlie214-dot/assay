@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.2
+- `assay doctor | head -3` no longer ends in a crash message.
+
 ## 0.1.1
 - Work on something else no longer counts as a failed repair. Before, two commits that had nothing to do with an open finding could stop the work and say that two repairs did not hold. Assay found this in its own code.
 - "Your repair did not work" is said once, right after that repair, and not in every round after it.

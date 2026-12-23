@@ -205,6 +205,13 @@ class Recorder(Case):
             done = subprocess.run([str(PROGRAM), "hook", name], input="{not json", env=self.env, capture_output=True, encoding="utf-8")
             self.assertEqual((done.returncode, done.stdout), (0, ""))
 
+    def test_a_reader_that_stops_early(self):
+        p = subprocess.Popen([str(PROGRAM), "doctor"], env=self.env, cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        p.stdout.close()
+        self.assertEqual(p.stderr.read(), "")
+        p.stderr.close()
+        self.assertEqual(p.wait(), 1)
+
     def test_time(self):  # R5
         self.on()
         calls = {
