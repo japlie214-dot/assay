@@ -409,6 +409,20 @@ class Audit(Case):
         self.assertEqual(self.nodes("assay-finding")[0]["properties"]["state"], "withdrawn")
         self.assertIsNone(self.gate("git push"))
 
+    def test_other_work_is_no_failed_repair(self):  # A7; Assay found this in itself
+        self.stand_in(self.FAIL, self.STILL)
+        self.on()
+        self.round("One", "print(5)\n")
+        self.commit("Notes", notes="x = 1\n")
+        said = [self.tool("git commit").stderr]
+        self.commit("Nothing")
+        said.append(self.tool("git commit").stderr)
+        for text in said:
+            self.assertIn("It adds wrongly", text)
+            self.assertNotIn("did not work", text)
+            self.assertNotIn("stops here", text)
+        self.assertIn("Your repair of F1 did not work", self.round("Repair", "print(5)  # 2\n").stderr)
+
     def test_a_dispute_is_upheld_twice(self):  # A7
         self.stand_in(self.FAIL, self.STILL, self.STILL)
         self.on()

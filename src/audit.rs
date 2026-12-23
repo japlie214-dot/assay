@@ -297,7 +297,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     let saved = record.save_or_wait(read_only);
     let answers = Answers {
         disputed: before.map(|b| case::disputes_since(&repo, b, commit)).unwrap_or_default(),
-        repaired: before.is_some() && !since_before.is_empty(),
+        changed: before.map(|_| since_before.clone()).unwrap_or_default(),
     };
     let chain = settle(project, wanted, &range, depth, &decision, rules, &answers)?;
     if decision.pass {
@@ -329,8 +329,16 @@ fn commit_time(repo: &Repo, commit: &str) -> u64 {
 struct Answers {
     /// The numbers it disputed.
     disputed: Vec<String>,
-    /// Whether any file changed at all: without that there was no repair that could have failed.
-    repaired: bool,
+    /// The files it changed.
+    changed: Vec<String>,
+}
+
+impl Answers {
+    /// Other work may go on while a finding waits for its repair. Only a change of the file it is about
+    /// is taken for an attempt; a repair in another place is left to the limit of rounds.
+    fn tried(&self, f: &Finding) -> bool {
+        if f.file.is_empty() { !self.changed.is_empty() } else { self.changed.contains(&f.file) }
+    }
 }
 
 /// Counts what the round means for each finding, and whether going on alone still leads anywhere.
@@ -350,7 +358,7 @@ fn count(range: &Range, decision: &Decision, answers: &Answers) -> (Vec<Tracked>
             let mut t = t.clone();
             if answers.disputed.iter().any(|d| d.eq_ignore_ascii_case(id)) {
                 t.upheld += 1;
-            } else if answers.repaired {
+            } else if answers.tried(&t.finding) {
                 t.tries += 1;
             }
             open.push(t);
@@ -448,13 +456,18 @@ fn tell(decision: &Decision, range: &Range, chain: Option<&Chain>, commit: &str,
         out += &format!("\n{}", ask_the_user(why, commit));
     } else {
         out += "\n";
-        for t in open.iter().filter(|t| t.tries > 0) {
+        // Said about what was tried since the round before, and not again in every later round.
+        let before = |t: &Tracked| {
+            let old = range.chain.iter().flat_map(|c| &c.findings).find(|o| o.finding.id == t.finding.id);
+            old.map_or((0, 0), |o| (o.tries, o.upheld))
+        };
+        for t in open.iter().filter(|t| t.tries > before(t).0) {
             out += &format!(
                 "Your repair of {} did not work. Do not patch it again: find out why, and consider another way.\n",
                 t.was.as_ref().unwrap_or(&t.finding.id)
             );
         }
-        for t in open.iter().filter(|t| t.upheld > 0) {
+        for t in open.iter().filter(|t| t.upheld > before(t).1) {
             out += &format!(
                 "The auditor did not agree with your dispute of {}. Read why, then repair it, or dispute it once more with better evidence. Do not bring this to the user yet: Assay says so when it is time.\n",
                 t.finding.id
@@ -633,10 +646,13 @@ mod tests {
         .unwrap()
     }
 
-    /// Plays rounds. Each has the rulings on open findings, new findings, and what the agent disputed;
-    /// a round with a dispute changes no file.
+    /// Plays rounds. Each has the rulings on open findings, new findings, and what the agent disputed.
+    /// A round with a dispute changes no file, any other the file that the findings are about.
     type Round<'a> = (&'a [(&'a str, Ruled)], &'a [(&'a str, &'a str)], &'a [&'a str]);
     fn play(rounds: &[Round]) -> Vec<Chain> {
+        play_in(rounds, "a.py")
+    }
+    fn play_in(rounds: &[Round], file: &str) -> Vec<Chain> {
         let mut out: Vec<Chain> = Vec::new();
         for (rulings, fresh, disputed) in rounds {
             let chain = out.last().cloned();
@@ -657,7 +673,7 @@ mod tests {
             };
             let answers = Answers {
                 disputed: disputed.iter().map(|d| (*d).to_owned()).collect(),
-                repaired: round > 1 && disputed.is_empty(),
+                changed: if disputed.is_empty() { vec![file.to_owned()] } else { vec![] },
             };
             let (findings, fixed, stopped) = count(&range, &decision, &answers);
             let (base, head) = ("b".into(), round.to_string());
@@ -730,6 +746,15 @@ mod tests {
         let two: Round = (&[], &[("F1", "x = 1"), ("F2", "y = 2")], &[]);
         let chain = play(&[two, (&[("F1", Ruled::Open), ("F2", Ruled::Open)], &[], &["F1"])]).pop().unwrap();
         assert_eq!(chain.findings.iter().map(|t| (t.tries, t.upheld)).collect::<Vec<_>>(), [(0, 1), (0, 0)]);
+    }
+
+    #[test]
+    fn other_work_is_no_repair() {
+        assert_eq!(play_in(&[FIRST, OPEN, OPEN, OPEN], "notes.py").pop().unwrap().stopped, None);
+        // What is about no file can be repaired anywhere.
+        let answers = Answers { disputed: vec![], changed: vec!["notes.py".into()] };
+        assert!(answers.tried(&Finding { file: String::new(), ..finding("F1", "") }));
+        assert!(!Answers::default().tried(&Finding { file: String::new(), ..finding("F1", "") }));
     }
 
     #[test]
