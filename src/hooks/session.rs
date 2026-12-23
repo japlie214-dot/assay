@@ -5,7 +5,7 @@ use super::{Answer, Event};
 use crate::identity::{Known, Layer};
 use crate::loaded::{self, Occasion};
 use crate::memb::{self, Memb};
-use crate::project::{Project, plain};
+use crate::project::{Project, inside};
 use crate::record;
 use crate::runner;
 use crate::state::State;
@@ -93,10 +93,9 @@ pub fn interface(event: &Event) -> Result<Answer, String> {
     let Some(project) = Project::of(&folder)? else { return Ok(Answer::default()) };
     let known = Known::cached(&project);
     let Some(ui) = known.layer("ui") else { return Ok(Answer::default()) };
-    let path = plain(Path::new(file));
-    let path = path.strip_prefix(&(plain(&project.repo.top) + "/")).unwrap_or(&path);
+    let path = inside(&project.repo.top, Path::new(file)).unwrap_or_else(|| file.to_owned());
     let session = event.text("session_id");
-    if !ui.applies(path) || loaded::has(&project, session, "ui") {
+    if !ui.applies(&path) || loaded::has(&project, session, "ui") {
         return Ok(Answer::default());
     }
     loaded::give(&project, session, Occasion::File, &["ui"], &[ui])?;

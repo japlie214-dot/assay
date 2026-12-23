@@ -2,7 +2,7 @@
 
 use super::{Answer, Event};
 use crate::files::cut;
-use crate::project::{Project, plain};
+use crate::project::{self, Project, plain};
 use crate::recorder::{self, What};
 use std::path::Path;
 
@@ -39,9 +39,7 @@ pub fn file(event: &Event) -> Result<Answer, String> {
     let folder = Path::new(path).parent().filter(|p| p.is_absolute()).map_or_else(|| event.folder(), Path::to_path_buf);
     if let Some(project) = Project::of(&folder)? {
         let ok = event.text("hook_event_name") != "PostToolUseFailure";
-        let inside = plain(Path::new(path))
-            .strip_prefix(&(plain(&project.repo.top) + "/"))
-            .map(|r| path[path.len() - r.len()..].replace('\\', "/"));
+        let inside = project::inside(&project.repo.top, Path::new(path));
         write(&project, event, What::File { path: inside.unwrap_or_else(|| path.to_owned()), ok })?;
     }
     Ok(Answer::default())

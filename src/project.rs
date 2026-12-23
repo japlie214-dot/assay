@@ -37,11 +37,45 @@ pub struct Project {
     pub repo: Repo,
 }
 
-/// A path in one spelling: small letters and forward slashes on Windows.
+/// A path in one spelling, to compare it. Windows knows several for the same folder: large and small
+/// letters, both slashes, and short names (`RUNNER~1`).
 pub fn plain(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let text = text.strip_prefix("//?/").unwrap_or(&text).trim_end_matches('/');
-    if cfg!(windows) { text.to_lowercase() } else { text.to_owned() }
+    let text = real(path);
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+
+/// The path as the disk has it, with forward slashes. Of a file that does not exist yet, the folders
+/// that do.
+fn real(path: &Path) -> String {
+    let mut missing = Vec::new();
+    let mut at = path;
+    let mut found = loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            break real;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(name)) if !up.as_os_str().is_empty() => {
+                missing.push(name);
+                at = up;
+            }
+            _ => break at.to_path_buf(),
+        }
+    };
+    found.extend(missing.iter().rev());
+    let text = found.to_string_lossy().replace('\\', "/");
+    let text = match text.strip_prefix("//?/UNC/") {
+        Some(share) => format!("//{share}"),
+        None => text.strip_prefix("//?/").unwrap_or(&text).to_owned(),
+    };
+    text.trim_end_matches('/').to_owned()
+}
+
+/// Where a file lies inside a folder, in its own letters.
+pub fn inside(folder: &Path, file: &Path) -> Option<String> {
+    let (folder, file) = (real(folder) + "/", real(file));
+    let start = file.get(..folder.len())?;
+    let same = if cfg!(windows) { start.to_lowercase() == folder.to_lowercase() } else { start == folder };
+    same.then(|| file[folder.len()..].to_owned())
 }
 
 impl Repo {
@@ -315,6 +349,25 @@ mod tests {
         assert_eq!(slug("memberBerries"), "memberberries");
         assert_eq!(slug("--É?"), "project");
         assert!(slug(&"a b".repeat(40)).len() <= NAME_MAX);
+    }
+
+    #[test]
+    fn one_folder_has_one_name() {
+        let dir = std::env::temp_dir().join(format!("assay-names-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Sub Folder")).unwrap();
+        let sub = dir.join("Sub Folder");
+        assert_eq!(plain(&sub), plain(&dir.join("x").join("..").join("Sub Folder").join(".")));
+        assert_eq!(inside(&dir, &sub.join("New").join("A.txt")).as_deref(), Some("Sub Folder/New/A.txt"));
+        assert_eq!(inside(&sub, &dir.join("Sub Folder 2").join("a")), None);
+        if cfg!(windows) {
+            assert_eq!(plain(&sub), plain(Path::new(&sub.to_string_lossy().to_uppercase())));
+            // Where the disk makes short names, they are the same folder too.
+            let short = dir.join("SUBFOL~1");
+            if short.exists() {
+                assert_eq!(plain(&sub), plain(&short));
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
