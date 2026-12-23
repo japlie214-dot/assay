@@ -1,0 +1,22 @@
+{
+  "name": "assay",
+  "description": "Assay: checks every commit, and asks whether it is still true to the project.",
+  "owner": {
+    "name": "japlie214-dot"
+  },
+  "allowCrossMarketplaceDependenciesOn": [
+    "memberberries"
+  ],
+  "plugins": [
+    {
+      "name": "assay",
+      "description": "Checks every commit the way a careful person would: reads it, tests it, uses the software, and asks whether it is still true to the project. Needs memb. Windows.",
+      "version": "0.1.0",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.1.0/assay-0.1.0.zip",
+        "sha256": "3616f0aff6e3d0cf2618e098293d6331eea0a654b9265d5c0b462549b9c67d16"
+      }
+    }
+  ]
+}
