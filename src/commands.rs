@@ -8,7 +8,7 @@ use crate::memb::{self, Memb, Node};
 use crate::project::{self, Project, Repo, plain, short};
 use crate::runner::{self, Waited};
 use crate::state::{EMPTY_TREE, End, Kind, MAX_ROUNDS, State};
-use crate::{auditor, mask, record, stats};
+use crate::{auditor, loaded, mask, record, stats};
 use serde_json::json;
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ pub fn run(words: &[&str]) -> Result<i32, String> {
         ["runcard", "approve"] => runcard_approve(),
         ["stats"] => stats::show(&here()?, false).map(|()| 0),
         ["stats", "--json"] => stats::show(&here()?, true).map(|()| 0),
+        ["loaded", rest @ ..] => loaded(rest),
         ["doctor"] => doctor(),
         ["off"] => off(),
         _ => Err(format!("assay does not know `{}`. `assay help` lists the commands.", words.join(" "))),
@@ -278,6 +279,47 @@ fn allow(words: &[&str]) -> Result<i32, String> {
         s.clear(&commit, Kind::Allowed, "", None, reason);
     })?;
     println!("{} and everything before it may be pushed. The next commit is checked again.", short(&commit));
+    Ok(0)
+}
+
+/// What the pane of `/assay` shows.
+fn loaded(words: &[&str]) -> Result<i32, String> {
+    let from_env = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default();
+    let (mut session, mut as_json, mut wait) = (from_env.as_str(), false, false);
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        match *word {
+            "--session" => session = rest.next().copied().ok_or("--session needs the id of a chat")?,
+            "--json" => as_json = true,
+            "--after-audit" => wait = true,
+            other => return Err(format!("assay loaded does not know {other}")),
+        }
+    }
+    let folder = folder()?;
+    if wait {
+        loaded::wait_for_change(&folder);
+    }
+    let shown = loaded::describe(&folder, session);
+    if as_json {
+        println!("{}", files::ascii_json(&shown));
+        return Ok(0);
+    }
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    let rows = |key: &str| shown[key].as_array().cloned().unwrap_or_default();
+    for key in ["project", "line", "problem"] {
+        if shown[key] != "" {
+            println!("{}", text(&shown[key]));
+        }
+    }
+    for row in rows("given") {
+        println!("  in this chat      {:<9} {}  {}", text(&row["layer"]), text(&row["when"]), text(&row["note"]));
+    }
+    for row in rows("missing") {
+        println!("  not in this chat  {:<9} {}", text(&row["layer"]), text(&row["why"]));
+    }
+    if shown["audit"] != "" {
+        println!("audit  {}", text(&shown["audit"]));
+    }
     Ok(0)
 }
 

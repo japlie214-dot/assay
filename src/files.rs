@@ -43,6 +43,36 @@ pub fn when(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02} UTC")
 }
 
+/// The time on the person's own clock: `21:07`, with the day in front when it is not today.
+pub fn clock(ms: u64, now: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (y, m, d, h, min, _) = civil(local(ms));
+    let (ny, nm, nd, ..) = civil(local(now));
+    let time = format!("{h:02}:{min:02}");
+    if (y, m, d) == (ny, nm, nd) { time } else { format!("{d} {} {time}", MONTHS[(m - 1) as usize % 12]) }
+}
+
+#[cfg(windows)]
+fn local(ms: u64) -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    /// From 1601, where Windows begins to count, to 1970, in units of 100 ns.
+    const GAP: u64 = 116_444_736_000_000_000;
+    let ticks = ms * 10_000 + GAP;
+    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut here = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: two plain structures of this function.
+    if unsafe { FileTimeToLocalFileTime(&utc, &mut here) } == 0 {
+        return ms;
+    }
+    ((u64::from(here.dwHighDateTime) << 32 | u64::from(here.dwLowDateTime)).saturating_sub(GAP)) / 10_000
+}
+
+#[cfg(not(windows))]
+fn local(ms: u64) -> u64 {
+    ms
+}
+
 fn civil(ms: u64) -> (i64, i64, i64, u64, u64, u64) {
     let secs = ms / 1000;
     // Howard Hinnant's days-to-date calculation.
@@ -209,6 +239,14 @@ mod tests {
     fn dates_are_right() {
         assert_eq!(stamp(1_798_036_348_144), "20261223-143228");
         assert_eq!(when(951_782_400_000), "2000-02-29 00:00 UTC");
+    }
+
+    #[test]
+    fn a_clock_names_the_day_only_when_it_is_another() {
+        let now = 1_798_036_348_144;
+        assert_eq!(clock(now, now).len(), 5);
+        assert!(clock(now - 3 * DAY_MS, now).ends_with(&clock(now, now)));
+        assert!(clock(now - 3 * DAY_MS, now).contains(" Dec "));
     }
 
     #[test]

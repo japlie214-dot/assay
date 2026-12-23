@@ -10,6 +10,7 @@ mod depth;
 mod files;
 mod hooks;
 mod identity;
+mod loaded;
 mod mask;
 mod memb;
 mod project;
@@ -35,6 +36,7 @@ pub const HELP: &str = "Assay checks every commit in the background and opens `g
   assay runcard show                  how the auditor runs this project
   assay runcard set <file>            save it as a draft
   assay runcard approve               the user agrees with it
+  assay loaded [--session <id>]       which identity a chat was given, and what has changed since
   assay stats [--json]                what the audits found and what they cost
   assay doctor                        is everything in place?
   assay off                           stop checking this repository (nothing is deleted)

@@ -1,5 +1,8 @@
 {
   "description": "Assay: records silently, audits each commit in the background, holds a push until its commit has passed.",
+  "modules": [
+    "./pane.tsx"
+  ],
   "hooks": {
     "SessionStart": [
       {

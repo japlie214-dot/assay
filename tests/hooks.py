@@ -35,6 +35,14 @@ def clean(folder):
             time.sleep(0.5)
 
 
+def forget_chats(repo):
+    """Claude Code keeps the chats of a folder under its name; those of a scratch folder are nobody's."""
+    if "assay-hooks-" in str(repo):
+        name = "".join(c if c.isalnum() else "-" for c in str(repo))
+        for folder in (Path.home() / ".claude" / "projects").glob(f"*{name[-40:]}"):
+            clean(folder)
+
+
 STAND_IN = r'''
 import json, os, sys, time, pathlib
 plan = json.loads(pathlib.Path(os.environ["STAND_IN"]).read_text(encoding="utf-8"))
@@ -511,7 +519,8 @@ class Identity(Case):
         self.assertEqual(write("app.py"), "")
         self.assertIn("Grey and calm", write("web\\new\\a.html"))
         self.assertEqual(write("b.css"), "", "once for a session")
-        self.session(source="compact")
+        for part in ("session", "identity-1", "identity-2"):
+            self.session(part, "compact")
         self.assertIn("Grey and calm", write("b.css"))
 
     def test_a_second_text_replaces_the_first(self):

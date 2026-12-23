@@ -2,5 +2,5 @@ tally is a paper notebook that can add up. It belongs to the person who writes i
 
 ## Checks
 - Nothing is sent over the network, ever.
-- Nothing the person wrote is lost without a question first.
+- Nothing the person wrote is gone for good: deleting asks first, and `tally undo` brings the last change back.
 - `tally undo` takes back the last change, whatever command made it.

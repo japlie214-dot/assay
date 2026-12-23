@@ -117,6 +117,7 @@ class Live(hooks.Case):
     def setUp(self):
         super().setUp()
         self.commit("Base", app=APP)
+        self.addCleanup(hooks.forget_chats, self.repo)
 
     def test_the_whole_way(self):
         """Step 4 in the plan: a planted bug is found, repaired and passed with no word from the user."""

@@ -234,10 +234,11 @@ fn said(content: &Value) -> String {
     }
 }
 
-/// Whether a command that ended with an error did run. Wrong input on purpose is part of an audit,
-/// and a program that refuses it ends with an error; one that never started proves nothing.
+/// Whether a command that ended with an error did run something. Wrong input on purpose is part of an
+/// audit, and a program that refuses it ends with an error; a script goes on after a step that
+/// failed. Only when nothing is left but the complaint that something is missing, nothing ran.
 fn did_run(text: &str) -> bool {
-    const NEVER_STARTED: [&str; 7] = [
+    const MISSING: [&str; 8] = [
         "is not recognized",
         "command not found",
         "No module named",
@@ -245,10 +246,22 @@ fn did_run(text: &str) -> bool {
         "No such file or directory",
         "could not compile",
         "Cannot find path",
+        "because it does not exist",
     ];
-    let output: Vec<&str> =
-        text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("Exit code")).take(3).collect();
-    !output.is_empty() && !output.iter().any(|l| NEVER_STARTED.iter().any(|n| l.contains(n)))
+    let mut rest = text;
+    // PowerShell wraps its own complaints in a block that ends with this line.
+    while let Some(end) = rest.find("FullyQualifiedErrorId") {
+        let block = &rest[..end];
+        // What a program writes to its error stream looks the same, and that program did run.
+        if block.contains("NotSpecified") && !MISSING.iter().any(|m| block.contains(m)) {
+            return true;
+        }
+        rest = rest[end..].split_once('\n').map_or("", |(_, after)| after);
+    }
+    rest.lines().any(|l| {
+        let l = l.trim();
+        !l.is_empty() && !l.starts_with("Exit code") && !MISSING.iter().any(|m| l.contains(m))
+    })
 }
 
 /// Reads the stream of events.
@@ -438,10 +451,16 @@ mod tests {
             "Exit code 255\nNo entries yet. Add one with: tally add 12.50 food\nrc=0\nAdded EUR 12.50 for food."
         ));
         assert!(did_run("Exit code 1\n'abc' is not an amount. Write it like 12.50."));
+        let block = "Exit code 1\nSet-Location : Cannot find path \n'C:\\work\\work' \nbecause it does not exist.\nAt line:1 char:587\n+ CategoryInfo : ObjectNotFound\n    + FullyQualifiedErrorId : PathNotFound\n";
+        assert!(did_run(&format!("{block}18 passed in 0.10s\nKeyError 'pear'")));
+        assert!(did_run(
+            "Exit code 2\npython : .....\nAt line:2 char:1\n+ CategoryInfo : NotSpecified: (.....:String)\n+ FullyQualifiedErrorId : NativeCommandError"
+        ));
         for text in [
             "Exit code 1",
             "",
-            "Exit code 1\ntool : The term 'tool' is not recognized as the name of a cmdlet",
+            block,
+            "Exit code 1\nbash: tool: command not found",
             "Exit code 1\nC:\\python.exe: No module named tally",
         ] {
             assert!(!did_run(text), "{text}");

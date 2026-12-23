@@ -197,7 +197,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     let browser = known.card.as_ref().is_some_and(|c| c.browser) && depth == Depth::Journey;
     let mut all = Report::default();
     let mut message = format!(
-        "Audit commit {} in the current folder. Read ../case.md first ({}), then work through your order and give your verdict.",
+        "Audit commit {}. Its copy is the folder you are in already. Read ../case.md first ({}), then work through your order and give your verdict.",
         short(commit),
         room.case.display()
     );

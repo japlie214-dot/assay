@@ -2,8 +2,8 @@
 //! that came while nobody was there.
 
 use super::{Answer, Event};
-use crate::files;
 use crate::identity::{Known, Layer};
+use crate::loaded::{self, Occasion};
 use crate::memb::{self, Memb};
 use crate::project::{Project, plain};
 use crate::record;
@@ -32,18 +32,23 @@ pub fn start(part: &str, event: &Event) -> Result<Answer, String> {
         }
         let names: &[&str] = if part == "identity-1" { &["soul", "craft"] } else { &["voice", "glossary", "ui"] };
         // The main part says it when memb is missing.
-        let Ok(known) = read(&project) else { return Ok(Answer::default()) };
+        let known = read(&project).unwrap_or_default();
         let layers: Vec<&Layer> = known
             .layers
             .iter()
             .filter(|l| names.contains(&l.layer.as_str()))
             .filter(|l| l.layer != "ui" || l.applies_to.is_empty())
             .collect();
+        let occasion = match event.text("source") {
+            "clear" => Occasion::Clear,
+            "compact" => Occasion::Compaction,
+            _ => Occasion::Start,
+        };
+        loaded::give(&project, event.text("session_id"), occasion, names, &layers)?;
         return Ok(if layers.is_empty() { Answer::default() } else { context(present(&project.name, &layers)) });
     }
 
-    let mark = shown(&project, event);
-    let _ = std::fs::remove_file(mark);
+    loaded::forget_old(&project);
     let mut parts = Vec::new();
     if let Err(why) = memb::version().and_then(|_| Memb::start()?.pocket(&project.pocket()).map(drop)) {
         return Ok(Answer::json(json!({"systemMessage": format!("Assay is not checking this project: {why}")})));
@@ -80,13 +85,6 @@ fn present(project: &str, layers: &[&Layer]) -> String {
     )
 }
 
-/// Remembers that this session has the UI text.
-fn shown(project: &Project, event: &Event) -> std::path::PathBuf {
-    let session: String =
-        event.text("session_id").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
-    project.dir().join("ui").join(session)
-}
-
 /// Before the first interface file of a session is written.
 pub fn interface(event: &Event) -> Result<Answer, String> {
     let file = event.input("file_path");
@@ -97,11 +95,11 @@ pub fn interface(event: &Event) -> Result<Answer, String> {
     let Some(ui) = known.layer("ui") else { return Ok(Answer::default()) };
     let path = plain(Path::new(file));
     let path = path.strip_prefix(&(plain(&project.repo.top) + "/")).unwrap_or(&path);
-    let mark = shown(&project, event);
-    if !ui.applies(path) || mark.exists() {
+    let session = event.text("session_id");
+    if !ui.applies(path) || loaded::has(&project, session, "ui") {
         return Ok(Answer::default());
     }
-    files::replace(&mark, "").map_err(|e| e.to_string())?;
+    loaded::give(&project, session, Occasion::File, &["ui"], &[ui])?;
     Ok(Answer::json(
         json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": present(&project.name, &[ui])}}),
     ))
