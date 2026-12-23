@@ -28,7 +28,7 @@ Audits start by themselves after each commit and their findings come to you by t
 ## A push is held back
 Do not retry it and do not look for another way to push. If an audit is running, do other work or end your turn: the result wakes you. If the message names a command, run it in the background.
 
-Letting a commit through without a pass (`assay allow`) is the user's decision, in their own terminal. Give them the command with the full path, and say what is still open.
+Letting a commit through without a pass (`assay allow`) is the user's decision, and only they can run it: here in the chat with `! ` in front, or in a terminal. Give them the whole line with the full path and a reason, and say what is still open.
 
 ## The same mistake again
 `assay stats` lists what was found three times or more. Offer the user to keep it as a lesson in memb, in one sentence, and save it only if they say yes.

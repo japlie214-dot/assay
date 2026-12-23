@@ -162,6 +162,27 @@ class Live(hooks.Case):
         print("pushes tried:", tries)
         self.assertLessEqual(tries, 3)
 
+    def dispute(self, app, claim, reason):
+        """Round 1 is a stand-in with this claim; the real auditor judges the dispute."""
+        self.stand_in({"verdict": {"result": "fail", "findings": [hooks.finding(line=5, code="return", summary=claim, seen="ran `python app.py 2 2` and read the output")]}})
+        self.on()
+        self.hook("prompt", prompt="app.py should print the sum of two numbers, for example `python app.py 2 2`.")
+        self.commit("Prints the sum", app=app)
+        self.assertEqual(self.assay("audit").returncode, 1)
+        (self.home / "config.toml").unlink()
+        self.commit(f"Answer to the audit\n\nDispute F1: {reason}")
+        done = self.assay("audit")
+        print("\n" + done.stdout)
+        return done, self.nodes("assay-finding")[0]["properties"]
+
+    def test_a_good_dispute(self):  # A6
+        done, finding = self.dispute(APP + "# prints the sum\n", "add gives 5 for 2 and 2", "`python app.py 2 2` prints 4, please run it")
+        self.assertEqual((done.returncode, finding["state"]), (0, "withdrawn"))
+
+    def test_a_bad_dispute(self):  # A6, the opposite
+        done, finding = self.dispute(APP.replace("a + b", "a + b + 1"), "add gives 5 for 2 and 2", "that is how sums work")
+        self.assertEqual((done.returncode, finding["state"]), (1, "open"))
+
     def test_a_subagent_is_recorded(self):  # R1
         self.on()
         s = Session(self)

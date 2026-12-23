@@ -26,7 +26,7 @@ Two things make audits much better, and Claude drafts both when you ask:
 - A question from Claude when three rounds did not settle something.
 - `git push` from your own terminal always works. Assay is a safety net, not a lock.
 
-To let a commit through as it is, in your own terminal: `assay allow <commit> --reason "..."`. An agent cannot do that.
+To let a commit through as it is, type `! assay allow <commit> --reason "..."` in the chat (Claude gives you the line with the full path). An agent cannot do that.
 
 ## How an audit works
 

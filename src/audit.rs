@@ -374,7 +374,7 @@ fn tell(decision: &Decision, range: &Range, commit: &str, saved: Option<String>)
     }
     if range.round >= MAX_ROUNDS {
         out += &format!(
-            "\nThat was round {} and Assay stops here: it does not check this work again by itself. Do not try another repair now. Tell the user in plain words what is still open and ask what they want: another round (`{}`), or to let this commit through as it is, which only they can do, in their own terminal:\n{}\n",
+            "\nThat was round {} and Assay stops here: it does not check this work again by itself. Do not try another repair now. Tell the user in plain words what is still open and ask what they want: another round (`{}`), or to let this commit through as it is, which only they can do, by typing this here themselves with the `!` in front:\n! {}\n",
             range.round,
             crate::command("audit"),
             crate::command(&format!("allow {commit} --reason \"...\""))

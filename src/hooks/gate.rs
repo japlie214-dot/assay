@@ -42,7 +42,7 @@ pub fn before(event: &Event) -> Result<Answer, String> {
     let mut unchecked = None;
     for step in shell::steps(command) {
         if step.act == Act::Allow {
-            return Ok(deny("Only the user can let a commit through without a pass. Give them the command to run in their own terminal, and say what is still open.".into()));
+            return Ok(deny("Only the user can let a commit through without a pass. Give them the command to type here themselves with `! ` in front, and say what is still open.".into()));
         }
         if step.act == Act::Commit {
             commits_first = true;
