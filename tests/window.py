@@ -98,7 +98,9 @@ class Pane(hooks.Case):
         self.addCleanup(self.forget_chats)
 
     def forget_chats(self):
-        for name in self.chats:
+        # Also those that began with /clear, whose names only the records know.
+        records = (self.home / "projects").glob("*/sessions/*.json")
+        for name in {*self.chats, *(r.stem for r in records)}:
             for chat in Path.home().glob(f".claude/projects/*/{name}*"):
                 hooks.clean(chat) if chat.is_dir() else chat.unlink(missing_ok=True)
 
@@ -178,8 +180,6 @@ class Pane(hooks.Case):
         w.until(r"soul +after /clear \d\d:\d\d")
         w.keys("How quiet is this project? Answer from its identity in one short sentence.")
         w.until(r"●[^\n]*[Ss]now")
-        for record in (self.home / "projects" / "demo" / "sessions").glob("*.json"):
-            self.chats.append(record.stem)  # /clear begins a chat with a name of its own
 
     def test_the_question(self):  # A7: after a stop, as the person sees it
         problem = hooks.finding(file="README.md", summary="Someone who types a price with a comma, like 2,50, gets an error instead of a sum",
