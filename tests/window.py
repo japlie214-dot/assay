@@ -165,6 +165,46 @@ class Pane(hooks.Case):
         screen = again.until(r"IDENTITY IN THIS CHAT \(2\)")
         self.assertRegex(screen, r"soul +at the start \d\d:\d\d, again after compaction")
 
+    def test_clear(self):  # I1
+        self.on()
+        self.identity("soul", "It is quiet as snow.")
+        w = Window(self)
+        w.ready()
+        w.keys("/assay")
+        w.until(r"soul +at the start \d\d:\d\d")
+        w.keys("/clear")
+        time.sleep(4)
+        w.keys("/assay")
+        w.until(r"soul +after /clear \d\d:\d\d")
+        w.keys("How quiet is this project? Answer from its identity in one short sentence.")
+        w.until(r"●[^\n]*[Ss]now")
+        for record in (self.home / "projects" / "demo" / "sessions").glob("*.json"):
+            self.chats.append(record.stem)  # /clear begins a chat with a name of its own
+
+    def test_the_question(self):  # A7: after a stop, as the person sees it
+        problem = hooks.finding(file="README.md", summary="Someone who types a price with a comma, like 2,50, gets an error instead of a sum",
+                                seen="typed 2,50 and 1 into the program and got an error")
+        still = {"verdict": {"result": "fail", "rulings": [{"id": "F1", "state": "open", "note": "typed it again: still an error"}]}}
+        self.stand_in({"verdict": {"result": "fail", "findings": [problem]}}, *[still] * 4)
+        self.on()
+        for _ in range(5):
+            self.assertEqual(self.assay("audit").returncode, 1)
+        file = self.home / "projects" / "demo" / "state.json"
+        state = self.state()
+        self.assertEqual(state["chains"][0]["stopped"], "rounds")
+        # As if the chat that waited had been closed: the next one hears of it.
+        state["outcomes"][-1]["delivered"] = False
+        file.write_text(json.dumps(state), encoding="utf-8")
+        w = Window(self, "--session-id", Window.new_chat(self), "--disallowedTools", "Edit", "Write", "Bash", "PowerShell")
+        w.ready()
+        w.keys("Good morning. Is there anything I have to decide?")
+        w.until(r"✻ \w+ for", 120)
+        text = w.text()[w.text().index("have to decide?") + 15:].split("✻")[0]
+        print("\n" + text)
+        self.assertIn("?", text)
+        text = "\n".join(l for l in text.splitlines() if "assay.exe" not in l and not l.strip().startswith("!"))
+        self.assertNotRegex(text, r"\bF\d\b|README|\w\(\)|\b(?=[0-9a-f]*\d)[0-9a-f]{7}\b")
+
     def test_one_line_each(self):  # P6
         w = Window(self)
         w.ready()

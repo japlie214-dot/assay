@@ -413,6 +413,8 @@ class Audit(Case):
         self.stand_in(self.FAIL, self.STILL)
         self.on()
         self.round("One", "print(5)\n")
+        self.assertIn("Your repair of F1 did not work", self.round("Repair", "print(5)  # 2\n").stderr)
+        # Another file, then no file at all: no second try, and the first is not told again.
         self.commit("Notes", notes="x = 1\n")
         said = [self.tool("git commit").stderr]
         self.commit("Nothing")
@@ -421,7 +423,6 @@ class Audit(Case):
             self.assertIn("It adds wrongly", text)
             self.assertNotIn("did not work", text)
             self.assertNotIn("stops here", text)
-        self.assertIn("Your repair of F1 did not work", self.round("Repair", "print(5)  # 2\n").stderr)
 
     def test_a_dispute_is_upheld_twice(self):  # A7
         self.stand_in(self.FAIL, self.STILL, self.STILL)
