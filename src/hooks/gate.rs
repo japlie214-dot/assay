@@ -1,0 +1,197 @@
+//! Before a shell command: a push or a release waits until its commit has passed.
+
+use super::{Answer, Event};
+use crate::audit;
+use crate::memb::Memb;
+use crate::project::{Project, Repo, short};
+use crate::runner;
+use crate::shell::{self, Act};
+use crate::state::{End, MAX_ROUNDS, State};
+use serde_json::json;
+use std::time::Duration;
+
+fn deny(why: String) -> Answer {
+    Answer::json(
+        json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}),
+    )
+}
+
+/// The push goes on, and everybody is told that nobody checked it.
+pub fn open_because(why: &str) -> Answer {
+    crate::files::note_error("gate", why);
+    let text = format!("Assay did not check this push: {why}. No audit took place.");
+    Answer::json(
+        json!({"systemMessage": text, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}),
+    )
+}
+
+enum Say {
+    Go,
+    /// Goes on, with a word about why nobody looked.
+    Unchecked(String),
+    Stop(String),
+}
+
+pub fn before(event: &Event) -> Result<Answer, String> {
+    let command = event.input("command");
+    // Nearly every command ends here.
+    if !["push", "release", "merge", "allow"].iter().any(|w| command.contains(w)) {
+        return Ok(Answer::default());
+    }
+    let mut commits_first = false;
+    let mut unchecked = None;
+    for step in shell::steps(command) {
+        if step.act == Act::Allow {
+            return Ok(deny("Only the user can let a commit through without a pass. Give them the command to run in their own terminal, and say what is still open.".into()));
+        }
+        if step.act == Act::Commit {
+            commits_first = true;
+            continue;
+        }
+        let folder = step.dir.map_or_else(|| event.folder(), |d| event.folder().join(d));
+        let Some(project) = Project::of(&folder)? else { continue };
+        if commits_first {
+            return Ok(deny("Assay checks a commit before it is pushed, and this command makes one and pushes it at once. Commit first; the push opens when the commit has passed.".into()));
+        }
+        let state = State::read(&project.dir())?;
+        for (commit, release) in targets(&project.repo, &step.act) {
+            match judge(&project, &state, &commit, release)? {
+                Say::Go => {}
+                Say::Unchecked(why) => unchecked = Some(why),
+                Say::Stop(why) => {
+                    // Before saying no: is there anything to wait for at all?
+                    if let Err(broken) = Memb::start_within(Duration::from_millis(2500))
+                        .and_then(|mut m| m.pocket(&project.pocket()).map(drop))
+                    {
+                        return Ok(open_because(&broken));
+                    }
+                    State::change(&project.dir(), |s| {
+                        if !s.push_waits.contains(&commit) {
+                            s.push_waits.push(commit.clone());
+                        }
+                    })?;
+                    return Ok(deny(why));
+                }
+            }
+        }
+    }
+    Ok(unchecked.map_or_else(Answer::default, |why| open_because(&why)))
+}
+
+/// The commits that would leave this machine, and whether that is a release.
+fn targets(repo: &Repo, act: &Act) -> Vec<(String, bool)> {
+    let head = || repo.head().map(|h| (h, false)).into_iter().collect::<Vec<_>>();
+    let tagged = |mut list: Vec<(String, bool)>| {
+        for (commit, release) in &mut list {
+            *release = repo.git(&["tag", "--points-at", commit]).is_ok_and(|t| !t.is_empty());
+        }
+        list
+    };
+    match act {
+        Act::Merge => head(),
+        Act::Release(words) => {
+            let tag = words.iter().find(|w| !w.starts_with('-'));
+            let commit = tag.and_then(|t| repo.commit(&format!("refs/tags/{t}")).ok()).or_else(|| repo.head());
+            commit.map(|c| (c, true)).into_iter().collect()
+        }
+        Act::Push(words) => {
+            let has = |flags: &[&str]| words.iter().any(|w| flags.contains(&w.as_str()));
+            // Neither sends a commit anywhere.
+            if has(&["--dry-run", "-n", "--delete", "-d", "--help", "-h"]) {
+                return Vec::new();
+            }
+            if has(&["--all", "--branches", "--mirror"]) {
+                let all = repo.git(&["for-each-ref", "--format=%(objectname)", "refs/heads"]).unwrap_or_default();
+                return all.lines().map(|c| (c.to_owned(), false)).collect();
+            }
+            // Options with a value of their own, and redirections, are no names.
+            let mut names = Vec::new();
+            let mut skip = false;
+            for word in words {
+                if std::mem::take(&mut skip) || word.contains(['>', '<']) {
+                    continue;
+                }
+                skip = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"].contains(&word.as_str());
+                if !word.starts_with('-') {
+                    names.push(word.as_str());
+                }
+            }
+            let mut out = Vec::new();
+            let mut names = names.into_iter().skip(1).peekable();
+            if names.peek().is_none() {
+                out = head();
+            }
+            while let Some(name) = names.next() {
+                if name == "tag" {
+                    if let Some(tag) = names.next().and_then(|t| repo.commit(&format!("refs/tags/{t}")).ok()) {
+                        out.push((tag, true));
+                    }
+                    continue;
+                }
+                let source = name.trim_start_matches('+').split(':').next().unwrap_or_default();
+                if source.is_empty() {
+                    continue; // `:branch` deletes
+                }
+                let is_tag = source.starts_with("refs/tags/")
+                    || repo.commit(&format!("refs/tags/{source}")).is_ok()
+                        && repo.commit(&format!("refs/heads/{source}")).is_err();
+                // A name git does not know is git's to refuse.
+                if let Ok(commit) = repo.commit(source) {
+                    out.push((commit, is_tag));
+                }
+            }
+            if has(&["--tags", "--follow-tags"]) {
+                out.extend(head());
+                out = tagged(out);
+            }
+            out
+        }
+        Act::Commit | Act::Allow => Vec::new(),
+    }
+}
+
+fn judge(project: &Project, state: &State, commit: &str, release: bool) -> Result<Say, String> {
+    let repo = &project.repo;
+    let name = short(commit);
+    let is_published = repo.git(&["rev-list", "-1", commit, "--not", "--remotes"]).is_ok_and(|t| t.is_empty());
+    let is_clear = state.unchecked(repo, commit)?.is_empty();
+    let last =
+        state.outcome(commit).or_else(|| state.outcomes.iter().rev().find(|o| o.with.iter().any(|c| c == commit)));
+    let on_its_way = runner::is_running(&project.name)
+        && (state.wanted.iter().any(|w| w.commit == commit)
+            || state.running.as_ref().is_some_and(|(c, _)| c == commit));
+    if is_clear && (!release || audit::is_release_checked(state, repo, commit)) {
+        return Ok(Say::Go);
+    }
+    if on_its_way {
+        return Ok(Say::Stop(format!(
+            "Assay is still auditing {name}. The result will come to you by itself; do other work and do not retry until then. If there is nothing else to do, end your turn: you will be woken."
+        )));
+    }
+    if let Some(last) = last {
+        match last.end {
+            // Nobody could look at it, and that is not the fault of the work.
+            End::Broken => return Ok(Say::Unchecked(last.text.clone())),
+            End::NoResult => return Ok(Say::Stop(last.text.clone())),
+            End::Fail if !is_clear => return Ok(Say::Stop(last.text.clone())),
+            _ => {}
+        }
+    }
+    if !is_clear && runner::is_stopped(state, repo, commit) {
+        return Ok(Say::Stop(format!(
+            "Assay found problems in {MAX_ROUNDS} rounds and has stopped checking this work. Tell the user what is open (`{}`) and ask: another round (`{}`), or they let it through themselves.",
+            crate::command("findings"),
+            crate::command("audit")
+        )));
+    }
+    if release && (is_clear || is_published) {
+        return Ok(Say::Stop(format!(
+            "A release needs one audit of everything since the release before, and {name} has not had it. Run `{}` in the background; it takes a few minutes and prints the result. Then try again.",
+            crate::command(&format!("audit --release {name}"))
+        )));
+    }
+    Ok(Say::Stop(format!(
+        "Assay has not checked {name} yet. Run `{}` in the background; it takes a few minutes and prints the result. Then try again.",
+        crate::command(&format!("audit {name}"))
+    )))
+}

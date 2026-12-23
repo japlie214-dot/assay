@@ -1,0 +1,14 @@
+{"schema":1,"name":"assay-verdict",
+ "instruction":"The result of one audit. Written by assay.exe only.",
+ "desc":{"mode":"required","max_bytes":4096},
+ "fields":[
+  {"name":"result","type":"enum","required":true,"values":["pass","fail"]},
+  {"name":"commit","type":"string","required":true},
+  {"name":"base","type":"string","required":true},
+  {"name":"tree","type":"string","required":true},
+  {"name":"round","type":"integer","required":true,"min":1,"max":20},
+  {"name":"depth","type":"enum","required":true,"values":["read","test","journey"]},
+  {"name":"version","type":"string"},
+  {"name":"not_checked","type":"text","max_bytes":2000}],
+ "extra_properties":"allow",
+ "edges":[{"name":"identity","label":{"mode":"free","default":"judged by"},"direction":"out","targets":["assay-identity"],"min":0,"max":5,"multi_label":false}]}

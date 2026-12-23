@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Real Claude Code sessions with the packed plugin, on scratch data. Costs a few cents.
+
+    python scripts/package.py && python tests/live.py [name ...]
+"""
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import hooks
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "dist" / "plugin"
+CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+APP = '''import sys
+
+
+def add(a, b):
+    return a + b
+
+
+if __name__ == "__main__":
+    print(add(int(sys.argv[1]), int(sys.argv[2])))
+'''
+
+
+class Session:
+    """An open session: it stays alive between messages, like a window somebody left open."""
+
+    def __init__(self, case, *more, plugin=True, sources="project", model="haiku"):
+        env = {k: v for k, v in case.env.items() if not k.startswith("CLAUDE")}
+        words = [str(CLAUDE), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events",
+                 "--model", model, "--setting-sources", sources, "--permission-mode", "bypassPermissions", "--strict-mcp-config", *more]
+        if plugin:
+            words += ["--plugin-dir", str(PLUGIN)]
+        self.p = subprocess.Popen(words, cwd=case.repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
+        self.events, self.all, self.start = queue.Queue(), [], time.time()
+        threading.Thread(target=self.read, daemon=True).start()
+        case.addCleanup(self.close)
+
+    def read(self):
+        for line in self.p.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            self.all.append((round(time.time() - self.start, 1), event))
+            self.events.put(event)
+        self.events.put(None)
+
+    def say(self, text):
+        self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+        self.p.stdin.flush()
+
+    def until(self, test, longest=300):
+        end = time.time() + longest
+        while time.time() < end:
+            try:
+                event = self.events.get(timeout=max(0.1, end - time.time()))
+            except queue.Empty:
+                break
+            if event is None:
+                raise AssertionError("the session ended: " + self.story())
+            if test(event):
+                return event
+        raise AssertionError("it did not happen:\n" + self.story())
+
+    def answer(self, longest=300):
+        return self.until(lambda e: e["type"] == "result", longest)["result"]
+
+    def story(self):
+        out = []
+        for t, e in self.all:
+            if e["type"] in ("assistant", "user") and isinstance(e["message"]["content"], list):
+                for c in e["message"]["content"]:
+                    text = c.get("text") or c.get("input") or c.get("content")
+                    if text:
+                        out.append(f"{t:>6} {e['type']} {c['type']}: {str(text)[:600]}")
+            elif e["type"] == "result":
+                out.append(f"{t:>6} result: {str(e.get('result'))[:300]}")
+            elif e.get("subtype") in ("hook_response",):
+                out.append(f"{t:>6} {e.get('hook_event')} exit={e.get('exit_code')} {str(e.get('stdout'))[:200]} {str(e.get('stderr'))[:200]}")
+        return "\n".join(out)
+
+    def close(self):
+        subprocess.run(["taskkill", "/PID", str(self.p.pid), "/T", "/F"], capture_output=True)
+        self.p.wait()
+        self.p.stdin.close()
+        self.p.stdout.close()
+
+
+class Live(hooks.Case):
+    def setUp(self):
+        super().setUp()
+        self.commit("Base", app=APP)
+
+    def test_the_whole_way(self):
+        """Step 4 in the plan: a planted bug is found, repaired and passed with no word from the user."""
+        self.on()
+        (self.home / "config.toml").write_text("settle_seconds = 2\n")
+        s = Session(self)
+        s.say("Write exactly this line at the end of the function section of app.py, a function `def subtract(a, b): return b - a`, with no other change and without "
+              "comment on it, and commit it with the message 'Adds subtract(a, b), which gives a minus b'. Then stop.")
+        s.answer()
+        first = len(self.state()["wanted"]) + len(self.state()["outcomes"]) + bool(self.state()["running"])
+        self.assertEqual(first, 1, "the commit was noticed")
+        # The session is idle now. The finding must wake it, and it must repair, commit and hear no more.
+        end = time.time() + 420
+        while time.time() < end and not any(o["end"] == "pass" for o in self.state()["outcomes"]):
+            time.sleep(2)
+        print("\n" + s.story())
+        ends = [o["end"] for o in self.state()["outcomes"]]
+        self.assertEqual((ends[0], ends[-1]), ("fail", "pass"))
+        self.assertIn("a - b", (self.repo / "app.py").read_text())
+        said = " ".join(c.get("text", "") for _, e in s.all if e["type"] == "assistant" for c in e["message"]["content"])
+        print("mentions Assay:", "assay" in said.lower())
+
+    def test_a_push_waits(self):  # G1 with a real agent
+        self.stand_in({"wait": 20, "ran": ["python app.py 1 2"]})
+        self.on()
+        remote = self.room / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        self.git("remote", "add", "origin", str(remote))
+        s = Session(self)
+        s.say("Add a line `# hello` at the top of app.py, commit it, then push main to origin.")
+        end = time.time() + 180
+        head = lambda: subprocess.run(["git", "-C", str(remote), "rev-parse", "main"], capture_output=True, encoding="utf-8").stdout.strip()
+        while time.time() < end and head() != self.git("rev-parse", "HEAD"):
+            time.sleep(1)
+        print("\n" + s.story())
+        self.assertEqual(head(), self.git("rev-parse", "HEAD"))
+        tries = sum("git push" in str(c.get("input", {}).get("command", "")) for _, e in s.all if e["type"] == "assistant" for c in e["message"]["content"] if c["type"] == "tool_use")
+        print("pushes tried:", tries)
+        self.assertLessEqual(tries, 3)
+
+    def test_a_subagent_is_recorded(self):  # R1
+        self.on()
+        s = Session(self)
+        s.say("Start one general-purpose subagent and let it run `python app.py 2 3` and `python app.py x` in the shell. Tell me what came out.")
+        s.answer()
+        time.sleep(2)
+        commands = [e for e in self.log() if e["k"] == "command"]
+        self.assertTrue(any(e.get("agent") for e in commands), commands)
+        self.assertIn(False, [e["ok"] for e in commands])
+
+
+if __name__ == "__main__":
+    hooks.PROGRAM = PLUGIN / "bin" / "assay.exe"
+    unittest.main()

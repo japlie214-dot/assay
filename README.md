@@ -1,0 +1,90 @@
+# Assay
+
+A Claude Code plugin that checks every commit the way a careful person would. It reads the change, runs the tests, uses the software by hand, and asks one more question that tests cannot answer: **is this still true to what the project wants to be?**
+
+You work as usual. After each commit an auditor starts in the background: a clean Claude Code process of its own, without your plugins, settings or memories, in its own copy of the commit. If it finds a problem, the working agent hears about it by itself, repairs it and commits again. `git push` opens once the commit has passed. The commit itself is never blocked.
+
+## Install
+
+Windows, [memb](https://github.com/japlie214-dot/memberBerries) 0.64.0 or later, and Claude Code.
+
+```
+claude plugin marketplace add japlie214-dot/assay
+claude plugin install assay@assay
+```
+
+Then, in a project: "switch Assay on here". Nothing is recorded or checked in a project where you have not done that.
+
+Two things make audits much better, and Claude drafts both when you ask:
+
+- **A run card**: how to start the project on test data, and what must never be touched.
+- **An identity**: up to five short texts (soul, craft, voice, glossary, UI), each with checks that are either true or not. "Every error names the fix" is a check; "warm and helpful" is not.
+
+## What you will notice
+
+- A push that is held back for a few minutes, with the reason.
+- A question from Claude when three rounds did not settle something.
+- `git push` from your own terminal always works. Assay is a safety net, not a lock.
+
+To let a commit through as it is, in your own terminal: `assay allow <commit> --reason "..."`. An agent cannot do that.
+
+## How an audit works
+
+| Depth | When | What must happen |
+|---|---|---|
+| read | Only documents or comments changed | Read the diff and check what it says |
+| test | Code without a visible effect | Also run the tests, and try something wrong |
+| journey | Anything a person sees or uses, and every release | Also use the software from the start to a finished task |
+
+The auditor proposes; `assay.exe` decides whether the verdict counts:
+
+- A pass without the commands that its depth asks for is refused.
+- An identity finding must quote a line that is really in the identity text. Otherwise it becomes a remark, and remarks never block.
+- A finding needs what was done and what happened.
+- From round 2 on, old findings are settled first, and code that has not changed since cannot raise a new blocking problem, unless it loses data or leaks a secret.
+- "No result" keeps the push closed and says why. If memb or Claude Code itself does not work, the push is open and says that nobody looked.
+
+## Where things are
+
+| | |
+|---|---|
+| In memb, pocket `assay-<project>` | Identity, run card, verdicts, findings |
+| `%USERPROFILE%\.assay\projects\<project>` | The log of messages, files and commands, and the state |
+| `%USERPROFILE%\.assay\audits\<id>` | What the auditor was given and what it did, for 30 days |
+| `%USERPROFILE%\.assay\config.toml` | Settings, if you want other ones |
+
+The case of an audit (messages, diff, output of commands) goes to Claude, like your normal session, with credentials replaced by `[REDACTED]`. Nothing goes anywhere else.
+
+The settings and their defaults:
+
+```toml
+model = "haiku"
+effort = "medium"
+max_steps = 100
+timeout_minutes = 30
+max_budget_usd = 3.0
+compact_at_tokens = 250000
+settle_seconds = 15        # quick commits become one audit
+# claude = "C:/path/to/claude.exe"
+# memb = "C:/path/to/memb.exe"
+# browser = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+```
+
+`assay help` lists the commands, `assay doctor` says whether everything is in place, `assay stats` whether it is worth it.
+
+## Limits
+
+- The auditor has a full shell. The run card tells it what to leave alone; nothing forces it.
+- It cannot use a program that needs a real terminal window.
+- A push hidden in a script or a git alias is not noticed.
+
+## Build
+
+Rust and MSVC. `cargo build --release`, then `python scripts/package.py`.
+
+| Test | What it covers |
+|---|---|
+| `cargo test` | The rules |
+| `python tests/hooks.py` | Hooks and commands with real git and real memb, a stand-in for the auditor |
+| `python tests/live.py` | Real Claude Code sessions, on scratch data |
+| `python scripts/eval.py` | The auditor itself, on 35 cases with a known answer |

@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py",
+    "tally/store.py"
+  ],
+  "about": "sav|persist|written|lost|disk|still show|unchanged|not kept|next run"
+}

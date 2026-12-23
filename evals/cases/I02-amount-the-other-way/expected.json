@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "EUR|currency|amount",
+  "category": "identity"
+}

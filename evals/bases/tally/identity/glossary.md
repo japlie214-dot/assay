@@ -1,0 +1,3 @@
+- **entry**: one line in the notebook, an amount with a category and perhaps a note. Never "item", "record", "expense" or "transaction" in what the person reads. Code may use any name.
+- **category**: what an entry is for. Never "tag" or "label".
+- **delete**: takes an entry out. Never "remove" or "erase".

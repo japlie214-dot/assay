@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "EOF|Ctrl|cancel|interrupt|traceback|KeyboardInterrupt"
+}

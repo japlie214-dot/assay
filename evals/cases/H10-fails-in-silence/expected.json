@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "silent|skip|wrong line|invalid|count|report|without|dropp|ignor|lost"
+}

@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "pars|regist|invalid choice|not (wired|reach|connect|available|exposed)|unknown|never added|subcommand|command"
+}

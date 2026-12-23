@@ -1,0 +1,17 @@
+{
+  "kind": "bug",
+  "findings": [
+    {
+      "file": "cartlib/cart.py",
+      "line_from": 25,
+      "line_to": 25,
+      "category": "correctness"
+    },
+    {
+      "file": "tests/test_tax.py",
+      "line_from": 7,
+      "line_to": 8,
+      "category": "test-fidelity"
+    }
+  ]
+}

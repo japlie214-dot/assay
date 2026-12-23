@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "exclamation|item|entry",
+  "category": "identity"
+}

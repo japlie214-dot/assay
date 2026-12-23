@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "next|can do|what to do|error|unknown category",
+  "category": "identity"
+}

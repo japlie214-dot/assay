@@ -1,0 +1,15 @@
+{"schema":1,"name":"assay-finding",
+ "instruction":"One problem an audit found. Written by assay.exe only.",
+ "desc":{"mode":"required","max_bytes":2000},
+ "fields":[
+  {"name":"severity","type":"enum","required":true,"values":["P0","P1","P2"]},
+  {"name":"category","type":"enum","required":true,"values":["correctness","security","outcome","test-fidelity","regression","standards","identity","experience"]},
+  {"name":"file","type":"string"},
+  {"name":"line","type":"integer","min":0},
+  {"name":"quote","type":"text","max_bytes":500,"description":"The identity line it breaks"},
+  {"name":"seen","type":"text","required":true,"max_bytes":1500,"description":"What was done and what happened"},
+  {"name":"state","type":"enum","required":true,"values":["open","fixed","disputed","withdrawn"]}],
+ "extra_properties":"allow",
+ "edges":[
+  {"name":"verdict","label":{"mode":"free","default":"found in"},"direction":"out","targets":["assay-verdict"],"min":1,"max":8,"multi_label":false},
+  {"name":"identity","label":{"mode":"free","default":"breaks"},"direction":"out","targets":["assay-identity"],"min":0,"max":4,"multi_label":false}]}

@@ -1,0 +1,70 @@
+//! Assay checks every commit the way a careful person would, and asks one more question that tests
+//! cannot answer: is this still true to what the project wants to be?
+
+mod audit;
+mod auditor;
+mod case;
+mod commands;
+mod config;
+mod depth;
+mod files;
+mod hooks;
+mod identity;
+mod mask;
+mod memb;
+mod project;
+mod record;
+mod recorder;
+mod runner;
+mod shell;
+mod state;
+mod stats;
+mod verdict;
+
+pub const HELP: &str = "Assay checks every commit in the background and opens `git push` once it has passed.
+
+  assay init [--name <name>]          switch it on for this repository
+  assay status                        what is checked, what is open, what runs now
+  assay audit [<commit>] [--deep]     check a commit now and wait for the result
+  assay audit --release [<commit>]    check everything since the last release, by using it
+  assay findings [--all]              what audits found and what is still open
+  assay allow <commit> --reason \"...\" let a commit through without a pass (only you can)
+  assay identity show                 what this project wants to be
+  assay identity set <layer> <file>   save one layer: soul, craft, voice, glossary or ui
+  assay identity check                what could be better about it
+  assay runcard show                  how the auditor runs this project
+  assay runcard set <file>            save it as a draft
+  assay runcard approve               the user agrees with it
+  assay stats [--json]                what the audits found and what they cost
+  assay doctor                        is everything in place?
+  assay off                           stop checking this repository (nothing is deleted)
+  assay --version";
+
+/// How to call this program with these words, in a shell that may not know its name.
+pub fn command(words: &str) -> String {
+    let path =
+        std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| "assay".into());
+    if path.contains(' ') { format!("& \"{path}\" {words}") } else { format!("{path} {words}") }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["hook", name] = words.as_slice() {
+        std::process::exit(hooks::run(name));
+    }
+    if let ["runner", name] = words.as_slice() {
+        if let Err(why) = runner::run(name) {
+            files::note_error("runner", &why);
+            std::process::exit(1);
+        }
+        return;
+    }
+    match commands::run(&words) {
+        Ok(code) => std::process::exit(code),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+    }
+}

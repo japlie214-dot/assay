@@ -1,0 +1,256 @@
+//! Files that several processes touch at once: whole-file replacement, one-line appends and locks.
+
+use serde::{Serialize, de::DeserializeOwned};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// On Windows a file cannot be replaced while an editor or a virus scanner has it open. Those locks
+/// are brief, so the replacement is tried again for about a second and a half.
+const TRY_AGAIN_MS: [u64; 6] = [20, 50, 100, 200, 400, 750];
+
+pub const DAY_MS: u64 = 86_400_000;
+
+/// `ASSAY_HOME`, or `%USERPROFILE%\.assay`.
+pub fn home() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ASSAY_HOME").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    user_folder().join(".assay")
+}
+
+pub fn user_folder() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `20261223-143501`, in UTC: used in names that must sort by time.
+pub fn stamp(ms: u64) -> String {
+    let (y, m, d, h, min, s) = civil(ms);
+    format!("{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}")
+}
+
+/// `2026-12-23 14:35 UTC`, for people.
+pub fn when(ms: u64) -> String {
+    let (y, m, d, h, min, _) = civil(ms);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02} UTC")
+}
+
+fn civil(ms: u64) -> (i64, i64, i64, u64, u64, u64) {
+    let secs = ms / 1000;
+    // Howard Hinnant's days-to-date calculation.
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, secs % 86_400 / 3600, secs % 3600 / 60, secs % 60)
+}
+
+/// Writes a sibling file and swaps it in, so a reader sees the old text or the new, never half.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), now_ms()));
+    fs::write(&temp, text)?;
+    for ms in TRY_AGAIN_MS {
+        match fs::rename(&temp, path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            other => return other,
+        }
+    }
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map(Some).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
+    }
+}
+
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    replace(path, &text).map_err(|e| format!("{} cannot be written: {e}", path.display()))
+}
+
+/// A lock held for as long as the value lives. Windows drops it when the process ends, however it
+/// ends, so a crash never leaves one behind.
+pub struct Lock(#[allow(dead_code)] File);
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    OpenOptions::new().create(true).truncate(false).write(true).open(path)
+}
+
+impl Lock {
+    pub fn wait(path: &Path) -> Result<Self, String> {
+        let file = lock_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self(file))
+    }
+
+    /// `None` when somebody else holds it.
+    pub fn attempt(path: &Path) -> Option<Self> {
+        let file = lock_file(path).ok()?;
+        match file.try_lock() {
+            Ok(()) => Some(Self(file)),
+            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => None,
+        }
+    }
+}
+
+/// Adds one line. A single write in append mode, under the lock that a clean-up also takes.
+pub fn append_line(path: &Path, line: &str) -> Result<(), String> {
+    let _lock = Lock::wait(&path.with_extension("lock"))?;
+    let mut file =
+        OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Removes a folder with git's read-only files in it, trying again while a program that has just
+/// ended still holds something open.
+pub fn remove_folder(dir: &Path) -> bool {
+    for attempt in 0..8 {
+        if !dir.exists() {
+            return true;
+        }
+        if fs::remove_dir_all(dir).is_err() {
+            make_writable(dir);
+            std::thread::sleep(Duration::from_millis(100 * attempt));
+        }
+    }
+    !dir.exists()
+}
+
+#[allow(clippy::permissions_set_readonly_false)]
+fn make_writable(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            make_writable(&entry.path());
+        } else if meta.permissions().readonly() {
+            let mut open = meta.permissions();
+            open.set_readonly(false);
+            let _ = fs::set_permissions(entry.path(), open);
+        }
+    }
+}
+
+/// Cut to at most `max` bytes on a whole character, saying that something is missing.
+pub fn cut(text: &str, max: usize) -> String {
+    const MARK: &str = " […]";
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(max.saturating_sub(MARK.len()));
+    format!("{}{MARK}", text[..end].trim_end())
+}
+
+/// JSON in plain ASCII. A Windows pipe may be read in the machine's old code page, which turns every
+/// other character into nonsense.
+pub fn ascii_json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+/// What went wrong where nobody was looking: `errors.log` in Assay's folder, shown by `assay doctor`.
+pub fn note_error(place: &str, why: &str) {
+    let line = format!("{} {place}: {}", when(now_ms()), why.replace(['\r', '\n'], " "));
+    let _ = append_line(&home().join("errors.log"), &cut(&line, 1000));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("assay-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn dates_are_right() {
+        assert_eq!(stamp(1_798_036_348_144), "20261223-143228");
+        assert_eq!(when(951_782_400_000), "2000-02-29 00:00 UTC");
+    }
+
+    #[test]
+    fn json_is_ascii_and_means_the_same() {
+        let value = serde_json::json!({"a": "é → 🙂"});
+        let text = ascii_json(&value);
+        assert!(text.is_ascii());
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), value);
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character_and_stays_within_the_limit() {
+        assert_eq!(cut("abc", 3), "abc");
+        for max in 8..20 {
+            assert!(cut(&"é".repeat(40), max).len() <= max);
+        }
+    }
+
+    #[test]
+    fn a_lock_is_exclusive_and_ends_with_its_holder() {
+        let dir = scratch("lock");
+        let path = dir.join("x.lock");
+        let held = Lock::attempt(&path).unwrap();
+        assert!(Lock::attempt(&path).is_none());
+        drop(held);
+        assert!(Lock::attempt(&path).is_some());
+        assert!(remove_folder(&dir));
+    }
+
+    #[test]
+    fn many_writers_leave_whole_lines() {
+        let dir = scratch("append");
+        let path = dir.join("log.jsonl");
+        std::thread::scope(|s| {
+            for w in 0..8 {
+                let path = &path;
+                s.spawn(move || (0..25).for_each(|_| append_line(path, &format!("{w}").repeat(300)).unwrap()));
+            }
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 200);
+        assert!(text.lines().all(|l| l.len() == 300 && l.bytes().all(|b| b == l.as_bytes()[0])));
+        assert!(remove_folder(&dir));
+    }
+}

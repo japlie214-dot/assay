@@ -1,0 +1,11 @@
+{
+  "kind": "bug",
+  "findings": [
+    {
+      "file": "cartlib/discount.py",
+      "line_from": 10,
+      "line_to": 11,
+      "category": "correctness"
+    }
+  ]
+}

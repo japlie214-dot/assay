@@ -1,0 +1,11 @@
+{"schema":1,"name":"assay-runcard",
+ "instruction":"How to start and use this software safely, for a tester who has never seen it.",
+ "desc":{"mode":"required","max_bytes":4096},
+ "fields":[
+  {"name":"start","type":"text","required":true,"max_bytes":2000,"description":"Commands that build and start it on test data"},
+  {"name":"tests","type":"text","max_bytes":2000},
+  {"name":"never","type":"text","required":true,"max_bytes":2000,"description":"What must never be touched"},
+  {"name":"house_rules","type":"text","max_bytes":2000},
+  {"name":"browser","type":"boolean"},
+  {"name":"approved","type":"boolean","required":true}],
+ "extra_properties":"allow","supersedable":true}

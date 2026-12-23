@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/store.py",
+    "tally/cli.py"
+  ],
+  "about": "exist|second|twice|again"
+}

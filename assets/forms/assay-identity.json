@@ -1,0 +1,9 @@
+{"schema":1,"name":"assay-identity",
+ "instruction":"One layer of what this project should be. Change it only when the owner asks. Write lines that can be checked against the software.",
+ "desc":{"mode":"required","max_bytes":4096},
+ "fields":[
+  {"name":"layer","type":"enum","required":true,"values":["soul","craft","voice","glossary","ui"]},
+  {"name":"checks","type":"list","items":"string","max_items":12,"description":"Short statements that are either true or not"},
+  {"name":"applies_to","type":"list","items":"string","max_items":12,"description":"File patterns that load this layer; empty means always"},
+  {"name":"approved_at","type":"string"}],
+ "extra_properties":"allow","supersedable":true}

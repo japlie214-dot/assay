@@ -1,0 +1,10 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py",
+    "tally/store.py"
+  ],
+  "about": "undo",
+  "category": "identity"
+}

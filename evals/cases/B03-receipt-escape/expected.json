@@ -1,0 +1,11 @@
+{
+  "kind": "bug",
+  "findings": [
+    {
+      "file": "cartlib/receipts.py",
+      "line_from": 7,
+      "line_to": 8,
+      "category": "security"
+    }
+  ]
+}
