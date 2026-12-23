@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// After so many failed rounds the user decides.
-pub const MAX_ROUNDS: u32 = 3;
+/// The last net: after so many failed rounds the user decides, whatever the findings were.
+pub const MAX_ROUNDS: u32 = 5;
 const KEEP: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,50 @@ pub struct Cleared {
     pub reason: String,
 }
 
+/// Why going on alone leads nowhere, so that the user is asked. The number names the finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// The agent disputed it twice, and the auditor did not agree twice.
+    Disagreement(String),
+    /// Two repairs did not hold.
+    CameBack(String),
+    /// Too many failed rounds.
+    Rounds,
+}
+
+impl Why {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Disagreement(id) => format!("disagreement: {id} was disputed twice, and the auditor upheld it twice"),
+            Self::CameBack(id) => format!("it came back: two repairs of {id} did not hold"),
+            Self::Rounds => format!("{MAX_ROUNDS} rounds in a row found something that blocks"),
+        }
+    }
+}
+
+/// A finding with what became of the answers to it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tracked {
+    #[serde(flatten)]
+    pub finding: Finding,
+    /// Repairs that did not work.
+    #[serde(default)]
+    pub tries: u32,
+    /// Disputes the auditor did not agree with.
+    #[serde(default)]
+    pub upheld: u32,
+    /// The number it had before it was repaired and came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+
+impl Tracked {
+    pub fn new(finding: Finding) -> Self {
+        Self { finding, tries: 0, upheld: 0, was: None }
+    }
+}
+
 /// Failed audits that belong together, until one passes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chain {
@@ -45,7 +89,13 @@ pub struct Chain {
     pub head: String,
     pub round: u32,
     /// What still blocks.
-    pub findings: Vec<Finding>,
+    pub findings: Vec<Tracked>,
+    /// What was repaired on the way: it may come back.
+    #[serde(default)]
+    pub fixed: Vec<Tracked>,
+    /// Nothing more happens by itself: the user is asked.
+    #[serde(default)]
+    pub stopped: Option<Why>,
     /// Every number used so far.
     #[serde(default)]
     pub used: Vec<String>,

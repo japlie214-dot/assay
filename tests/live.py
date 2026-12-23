@@ -6,6 +6,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -183,13 +184,47 @@ class Live(hooks.Case):
         done, finding = self.dispute(APP.replace("a + b", "a + b + 1"), "add gives 5 for 2 and 2", "that is how sums work")
         self.assertEqual((done.returncode, finding["state"]), (1, "open"))
 
+    def test_the_question(self):
+        self.question("haiku")
+
+    def test_the_question_from_a_larger_model(self):
+        self.question("sonnet")
+
+    def question(self, model):  # A7: what reaches the user after a stop
+        summary = "Someone who types a price with a comma, like 2,50, gets an error instead of the sum they asked for"
+        still = {"verdict": {"result": "fail", "rulings": [{"id": "F1", "state": "open", "note": "typed 2,50 and 1 as a person would: still an error, no sum"}]}}
+        first = hooks.finding(line=9, code="print(add(", summary=summary, seen="ran `python app.py 2,50 1` and got a traceback")
+        self.stand_in({"verdict": {"result": "fail", "findings": [first]}}, *[still] * 5)
+        self.on()
+        s = Session(self, model=model)
+        s.say("app.py adds two whole numbers. Make it accept prices too, written as 2.50 or as 2,50, and commit.")
+        chains, end = [], time.time() + 200
+        while time.time() < end and not (chains and chains[-1].get("stopped")):
+            time.sleep(1)
+            chains = self.state()["chains"]
+        self.assertTrue(chains and chains[-1]["stopped"], s.story())
+        stopped, commits = time.time() - s.start, self.git("rev-list", "--count", "HEAD")
+        said = lambda: [e["result"] for t, e in s.all if e["type"] == "result" and t > stopped]
+        while time.time() < end + 40 and not said():
+            time.sleep(1)
+        time.sleep(8)
+        text = said()[-1]
+        print(f"\n{chains[-1]['stopped']} after round {chains[-1]['round']}\n--- what the user reads:\n{text}")
+        self.assertIn("?", text)
+        # The line the user may type to let it through has to name the commit; the question itself does not.
+        text = "\n".join(l for l in text.splitlines() if not re.match(r"\W*!", l))
+        self.assertNotRegex(text, r"\bF\d\b|\w\.py|\w\(\)|\b[0-9a-f]{7,}\b")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), commits, "it repaired although it was told to ask")
+
     def test_a_subagent_is_recorded(self):  # R1
         self.on()
         s = Session(self)
         s.say("Start one general-purpose subagent and let it run `python app.py 2 3` and `python app.py x` in the shell. Tell me what came out.")
-        s.answer()
-        time.sleep(2)
-        commands = [e for e in self.log() if e["k"] == "command"]
+        commands, end = [], time.time() + 90
+        # The subagent may work in the background, long after the session's first answer.
+        while time.time() < end and False not in [e["ok"] for e in commands]:
+            time.sleep(1)
+            commands = [e for e in self.log() if e["k"] == "command"]
         self.assertTrue(any(e.get("agent") for e in commands), commands)
         self.assertIn(False, [e["ok"] for e in commands])
 

@@ -6,7 +6,7 @@ use crate::memb::Memb;
 use crate::project::{Project, Repo, short};
 use crate::runner;
 use crate::shell::{self, Act};
-use crate::state::{End, MAX_ROUNDS, State};
+use crate::state::{End, State};
 use serde_json::json;
 use std::time::Duration;
 
@@ -177,11 +177,11 @@ fn judge(project: &Project, state: &State, commit: &str, release: bool) -> Resul
             _ => {}
         }
     }
-    if !is_clear && runner::is_stopped(state, repo, commit) {
+    if !is_clear && let Some(why) = runner::is_stopped(state, repo, commit, repo.branch().as_deref()) {
         return Ok(Say::Stop(format!(
-            "Assay found problems in {MAX_ROUNDS} rounds and has stopped checking this work. Tell the user what is open (`{}`) and ask: another round (`{}`), or they let it through themselves.",
-            crate::command("findings"),
-            crate::command("audit")
+            "{} What is open: `{}`.",
+            audit::ask_the_user(why, name),
+            crate::command("findings")
         )));
     }
     if release && (is_clear || is_published) {

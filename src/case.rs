@@ -55,6 +55,11 @@ pub fn messages(repo: &Repo, base: &str, commit: &str) -> Result<String, String>
     repo.git(&["log", "--reverse", "--format=%n--- %h%n%B", &range])
 }
 
+/// The numbers disputed in the commits after `from`.
+pub fn disputes_since(repo: &Repo, from: &str, commit: &str) -> Vec<String> {
+    disputes(&messages(repo, from, commit).unwrap_or_default()).into_iter().map(|(id, _)| id).collect()
+}
+
 /// `Dispute F2: reason`, written in a commit message.
 pub fn disputes(messages: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -132,8 +137,7 @@ impl Case<'_> {
         }
         let _ = writeln!(
             out,
-            "\nThen review only what changed since round {}. A new problem in code that has not changed since then is marked pre_existing. New findings start at F{}.",
-            self.round - 1,
+            "\nThen review only what changed since the round before. A new problem in code that has not changed since then is marked pre_existing. New findings start at F{}.",
             self.next_number
         );
         Ok(())

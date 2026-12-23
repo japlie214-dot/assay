@@ -11,8 +11,8 @@ use crate::memb::{Memb, Pocket};
 use crate::project::{self, Project, Repo, short};
 use crate::record::{self, Record};
 use crate::recorder;
-use crate::state::{Chain, EMPTY_TREE, End, Kind, MAX_ROUNDS, Outcome, State, Wanted, base_of};
-use crate::verdict::{self, Decision, Facts, Finding, Severity, Verdict};
+use crate::state::{Chain, EMPTY_TREE, End, Kind, MAX_ROUNDS, Outcome, State, Tracked, Wanted, Why, base_of};
+use crate::verdict::{self, Decision, Facts, Finding, Ruled, Severity, Verdict};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -98,7 +98,9 @@ pub fn perform(project: &Project, group: &[Wanted], masker: &Masker, config: &Co
     }
 }
 
-fn range(state: &State, repo: &Repo, wanted: &Wanted, release: bool) -> Result<Range, Stop> {
+fn range(state: &State, repo: &Repo, group: &[Wanted]) -> Result<Range, Stop> {
+    let wanted = &group[group.len() - 1];
+    let release = group.iter().any(|w| w.release);
     let commit = &wanted.commit;
     let unchecked = state.unchecked(repo, commit)?;
     let mut base = base_of(repo, &unchecked);
@@ -116,6 +118,7 @@ fn range(state: &State, repo: &Repo, wanted: &Wanted, release: bool) -> Result<R
     }
     let base = base.unwrap_or_else(|| EMPTY_TREE.to_owned());
     let chain = state.chain(repo, commit, &base, wanted.branch.as_deref()).map(|at| state.chains[at].clone());
+    let chain = chain.map(|c| if c.stopped.is_some() { start_again(c) } else { c });
     Ok(match chain {
         Some(c) => Range {
             // The first failure may have been looked at from further back than what is new now.
@@ -126,6 +129,13 @@ fn range(state: &State, repo: &Repo, wanted: &Wanted, release: bool) -> Result<R
         },
         None => Range { base, round: 1, chain: None, release },
     })
+}
+
+/// The user wanted another round after a stop: everything counts from zero, and what is open stays open.
+fn start_again(chain: Chain) -> Chain {
+    let findings = chain.findings.into_iter().map(|t| Tracked::new(t.finding)).collect();
+    let fixed = chain.fixed.into_iter().map(|t| Tracked::new(t.finding)).collect();
+    Chain { round: 0, findings, fixed, stopped: None, ..chain }
 }
 
 fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) -> Result<(bool, String), Stop> {
@@ -150,7 +160,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     known.cache(project);
 
     let state = State::read(&project.dir())?;
-    let range = range(&state, &repo, wanted, group.iter().any(|w| w.release))?;
+    let range = range(&state, &repo, group)?;
     let base = range.base.as_str();
     let before = range.chain.as_ref().map(|c| c.head.as_str()).filter(|h| repo.commit(h).is_ok());
     let changed = case::changed_files(&repo, base, commit)?;
@@ -163,7 +173,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     } else {
         depth::needed(&changed, &case::diff(&repo, base, commit)?)
     };
-    let open = range.chain.as_ref().map(|c| c.findings.clone()).unwrap_or_default();
+    let open: Vec<Finding> = range.chain.iter().flat_map(|c| &c.findings).map(|t| t.finding.clone()).collect();
     let used = range.chain.as_ref().map(|c| c.used.clone()).unwrap_or_default();
     let since = state.cleared.iter().find(|c| c.commit == base).map_or(0, |_| commit_time(&repo, base));
     let (log, earlier) = recorder::since(&project.dir(), &project::plain(&repo.top), since);
@@ -193,7 +203,8 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     let room = Room::make(&id, &repo, commit, &text)?;
     let untouched = fingerprint(&repo);
 
-    let facts = Facts { open: &open, used: &used, identity: &known.text(), round: range.round, changed: &since_before };
+    let facts =
+        Facts { open: &open, used: &used, identity: &known.text(), changed: before.map(|_| since_before.as_slice()) };
     let browser = known.card.as_ref().is_some_and(|c| c.browser) && depth == Depth::Journey;
     let mut all = Report::default();
     let mut message = format!(
@@ -284,11 +295,15 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         range.release,
     );
     let saved = record.save_or_wait(read_only);
-    settle(project, wanted, &range, depth, &decision, rules)?;
+    let answers = Answers {
+        disputed: before.map(|b| case::disputes_since(&repo, b, commit)).unwrap_or_default(),
+        repaired: before.is_some() && !since_before.is_empty(),
+    };
+    let chain = settle(project, wanted, &range, depth, &decision, rules, &answers)?;
     if decision.pass {
         let _ = recorder::forget(&project.dir(), &project::plain(&repo.top), commit_time(&repo, commit));
     }
-    Ok((decision.pass, tell(&decision, &range, commit, saved)))
+    Ok((decision.pass, tell(&decision, &range, chain.as_ref(), commit, saved)))
 }
 
 /// Adds one run to the total. Gives its trouble.
@@ -309,6 +324,57 @@ fn commit_time(repo: &Repo, commit: &str) -> u64 {
     repo.git(&["log", "-1", "--format=%ct", commit]).ok().and_then(|t| t.parse::<u64>().ok()).unwrap_or(0) * 1000
 }
 
+/// What the agent did about the open findings since the round before.
+#[derive(Default)]
+struct Answers {
+    /// The numbers it disputed.
+    disputed: Vec<String>,
+    /// Whether any file changed at all: without that there was no repair that could have failed.
+    repaired: bool,
+}
+
+/// Counts what the round means for each finding, and whether going on alone still leads anywhere.
+/// Neither the auditor nor the agent has a say in this.
+fn count(range: &Range, decision: &Decision, answers: &Answers) -> (Vec<Tracked>, Vec<Tracked>, Option<Why>) {
+    let (before, mut fixed) = match &range.chain {
+        Some(c) => (c.findings.as_slice(), c.fixed.clone()),
+        None => (&[][..], Vec::new()),
+    };
+    let ruled = |id: &str, state: Ruled| decision.rulings.iter().any(|r| r.id == id && r.state == state);
+    let mut open = Vec::new();
+    for t in before {
+        let id = &t.finding.id;
+        if ruled(id, Ruled::Fixed) {
+            fixed.push(t.clone());
+        } else if ruled(id, Ruled::Open) {
+            let mut t = t.clone();
+            if answers.disputed.iter().any(|d| d.eq_ignore_ascii_case(id)) {
+                t.upheld += 1;
+            } else if answers.repaired {
+                t.tries += 1;
+            }
+            open.push(t);
+        }
+    }
+    for f in decision.fresh.iter().filter(|f| f.blocks()) {
+        let mut t = Tracked::new(f.clone());
+        if let Some(at) = fixed.iter().position(|old| old.finding.is_same(f)) {
+            let old = fixed.remove(at);
+            t.tries = old.tries + 1;
+            t.upheld = old.upheld;
+            t.was = Some(old.was.unwrap_or(old.finding.id));
+        }
+        open.push(t);
+    }
+    let first = |test: fn(&Tracked) -> bool| open.iter().find(|t| test(t)).map(|t| t.finding.id.clone());
+    let why = first(|t| t.upheld >= 2)
+        .map(Why::Disagreement)
+        .or_else(|| first(|t| t.tries >= 2).map(Why::CameBack))
+        .or_else(|| (range.round >= MAX_ROUNDS).then_some(Why::Rounds));
+    (open, fixed, why)
+}
+
+/// Writes down what the round came to. Gives the failed rounds so far, or nothing after a pass.
 fn settle(
     project: &Project,
     wanted: &Wanted,
@@ -316,7 +382,8 @@ fn settle(
     depth: Depth,
     decision: &Decision,
     rules: String,
-) -> Result<(), String> {
+    answers: &Answers,
+) -> Result<Option<Chain>, String> {
     State::change(&project.dir(), |state| {
         if let Some(old) = &range.chain {
             state.chains.retain(|c| c.head != old.head);
@@ -324,30 +391,31 @@ fn settle(
         if decision.pass {
             state.clear(&wanted.commit, Kind::Pass, &range.base, Some(depth), "");
             state.house_rules = Some(rules);
-            return;
+            return None;
         }
         let mut used = range.chain.as_ref().map(|c| c.used.clone()).unwrap_or_default();
         used.extend(decision.fresh.iter().map(|f| f.id.clone()));
-        state.chains.push(Chain {
+        let (findings, fixed, stopped) = count(range, decision, answers);
+        let chain = Chain {
             base: range.base.clone(),
             branch: wanted.branch.clone(),
             head: wanted.commit.clone(),
             round: range.round,
-            findings: blocking(decision),
+            findings,
+            fixed,
+            stopped,
             used,
             release: range.release,
-        });
+        };
+        state.chains.push(chain.clone());
         // A pass from before does not outlive a failure of the same commit.
         state.cleared.retain(|c| c.commit != wanted.commit || c.kind == Kind::Start);
+        Some(chain)
     })
 }
 
-fn blocking(decision: &Decision) -> Vec<Finding> {
-    decision.still_open.iter().chain(&decision.fresh).filter(|f| f.blocks()).cloned().collect()
-}
-
 /// What the working agent reads.
-fn tell(decision: &Decision, range: &Range, commit: &str, saved: Option<String>) -> String {
+fn tell(decision: &Decision, range: &Range, chain: Option<&Chain>, commit: &str, saved: Option<String>) -> String {
     let commit = short(commit);
     let remarks = decision.fresh.iter().filter(|f| !f.blocks()).count();
     let note = saved.map(|why| format!(" (The result waits to be saved: {why}.)")).unwrap_or_default();
@@ -360,29 +428,56 @@ fn tell(decision: &Decision, range: &Range, commit: &str, saved: Option<String>)
         };
         return format!("{what} {commit}. It may be pushed.{more}{note}");
     }
-    let open = blocking(decision);
+    let Some(chain) = chain else { return note };
+    let open = &chain.findings;
     let mut out = format!(
         "Assay found {} in {commit} that must be repaired before it can be pushed (round {} of {MAX_ROUNDS}).\n",
         if open.len() == 1 { "a problem".to_owned() } else { format!("{} problems", open.len()) },
         range.round
     );
-    for f in &open {
-        out += &describe(f);
-        if let Some(r) = decision.rulings.iter().find(|r| r.id == f.id) {
+    for t in open {
+        out += &describe(&t.finding);
+        if let Some(was) = &t.was {
+            out += &format!("This is {was}, which was repaired and has come back.\n");
+        }
+        if let Some(r) = decision.rulings.iter().find(|r| r.id == t.finding.id) {
             out += &format!("Still open: {}\n", files::cut(&r.note, 600));
         }
     }
-    if range.round >= MAX_ROUNDS {
-        out += &format!(
-            "\nThat was round {} and Assay stops here: it does not check this work again by itself. Do not try another repair now. Tell the user in plain words what is still open and ask what they want: another round (`{}`), or to let this commit through as it is, which only they can do, by typing this here themselves with the `!` in front:\n! {}\n",
-            range.round,
-            crate::command("audit"),
-            crate::command(&format!("allow {commit} --reason \"...\""))
-        );
+    if let Some(why) = &chain.stopped {
+        out += &format!("\n{}", ask_the_user(why, commit));
     } else {
-        out += "\nRepair this and commit; the new commit is checked by itself. If a finding is wrong, do not change the code for it: put a line `Dispute F1: <reason>` in the commit message (an empty commit will do), and the auditor rules on it.\n";
+        out += "\n";
+        for t in open.iter().filter(|t| t.tries > 0) {
+            out += &format!(
+                "Your repair of {} did not work. Do not patch it again: find out why, and consider another way.\n",
+                t.was.as_ref().unwrap_or(&t.finding.id)
+            );
+        }
+        for t in open.iter().filter(|t| t.upheld > 0) {
+            out += &format!(
+                "The auditor did not agree with your dispute of {}. Read why, then repair it, or dispute it once more with better evidence. Do not bring this to the user yet: Assay says so when it is time.\n",
+                t.finding.id
+            );
+        }
+        out += "Repair this and commit; the new commit is checked by itself. If a repair would change what the user asked for, ask them first, in plain words: what somebody who uses the software would notice, without files, finding numbers or commits. If a finding is wrong, do not change the code for it: put a line `Dispute F1: <reason>` in the commit message (an empty commit will do), and the auditor rules on it.\n";
     }
     out + &note
+}
+
+/// The order after a stop. The user gets one question that needs no knowledge of the code.
+pub fn ask_the_user(why: &Why, commit: &str) -> String {
+    format!(
+        "Assay stops here and checks nothing more of this work by itself ({}). Push stays closed.\n\
+        Do not repair anything now. Ask the user one question in plain words, and wait for the answer. Say what somebody who uses the software would notice, the choices, and which one you recommend. They have not read the code: name no file, no function, no finding number and no commit.\n\
+        The choices are at most these three; leave out what makes no sense here:\n\
+        - Another round: you run `{}`. It counts from round 1 again, and what is open stays open.\n\
+        - Let it through as it is. Only the user can do that: if they choose it, give them this line to type here themselves, with the `!` in front:\n  ! {}\n\
+        - Leave the part out: you remove it, commit, and run `{1}`.\n",
+        why.text(),
+        crate::command("audit"),
+        crate::command(&format!("allow {commit} --reason \"...\""))
+    )
 }
 
 pub fn describe(f: &Finding) -> String {
@@ -528,6 +623,124 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(without_folder(text, top), ".\\src ./x . \".\\\\a\" C:\\Projects\\Assay2 é");
         }
+    }
+
+    fn finding(id: &str, code: &str) -> Finding {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "severity": "P1", "category": "correctness", "file": "a.py", "code": code,
+            "summary": "it breaks", "seen": "ran it and got 5"
+        }))
+        .unwrap()
+    }
+
+    /// Plays rounds. Each has the rulings on open findings, new findings, and what the agent disputed;
+    /// a round with a dispute changes no file.
+    type Round<'a> = (&'a [(&'a str, Ruled)], &'a [(&'a str, &'a str)], &'a [&'a str]);
+    fn play(rounds: &[Round]) -> Vec<Chain> {
+        let mut out: Vec<Chain> = Vec::new();
+        for (rulings, fresh, disputed) in rounds {
+            let chain = out.last().cloned();
+            let round = chain.as_ref().map_or(1, |c| c.round + 1);
+            let range = Range { base: "b".into(), round, chain, release: false };
+            let decision = Decision {
+                pass: false,
+                summary: String::new(),
+                fresh: fresh.iter().map(|(id, code)| finding(id, code)).collect(),
+                still_open: vec![],
+                settled: vec![],
+                rulings: rulings
+                    .iter()
+                    .map(|(id, state)| verdict::Ruling { id: (*id).into(), state: *state, note: String::new() })
+                    .collect(),
+                not_checked: String::new(),
+                changes: vec![],
+            };
+            let answers = Answers {
+                disputed: disputed.iter().map(|d| (*d).to_owned()).collect(),
+                repaired: round > 1 && disputed.is_empty(),
+            };
+            let (findings, fixed, stopped) = count(&range, &decision, &answers);
+            let (base, head) = ("b".into(), round.to_string());
+            out.push(Chain { base, branch: None, head, round, findings, fixed, stopped, used: vec![], release: false });
+        }
+        out
+    }
+    fn why(rounds: &[Round]) -> Option<Why> {
+        play(rounds).pop().unwrap().stopped
+    }
+    const FIRST: Round = (&[], &[("F1", "x = 1")], &[]);
+    const OPEN: Round = (&[("F1", Ruled::Open)], &[], &[]);
+    const UPHELD: Round = (&[("F1", Ruled::Open)], &[], &["f1"]);
+
+    #[test]
+    fn a_repair_that_fails_twice_stops() {
+        assert_eq!(why(&[FIRST, OPEN]), None);
+        assert_eq!(why(&[FIRST, OPEN, OPEN]), Some(Why::CameBack("F1".into())));
+        // The second repair works; something else is new.
+        let other: Round = (&[("F1", Ruled::Fixed)], &[("F2", "y = 2")], &[]);
+        assert_eq!(why(&[FIRST, OPEN, other]), None);
+    }
+
+    #[test]
+    fn a_problem_that_comes_back_is_the_old_one() {
+        let gone: Round = (&[("F1", Ruled::Fixed)], &[("F2", "y = 2")], &[]);
+        let back: Round = (&[("F2", Ruled::Fixed)], &[("F3", "  x=1 ")], &[]);
+        let chain = play(&[FIRST, gone, back]).pop().unwrap();
+        let t = &chain.findings[0];
+        assert_eq!((t.tries, t.was.as_deref(), chain.stopped), (1, Some("F1"), None));
+        assert_eq!(why(&[FIRST, gone, back, (&[("F3", Ruled::Open)], &[], &[])]), Some(Why::CameBack("F3".into())));
+        // One repair had failed already before it was gone.
+        assert_eq!(why(&[FIRST, OPEN, gone, back]), Some(Why::CameBack("F3".into())));
+        // Another line, or a finding about no line at all, is another problem.
+        for code in ["x = 2", ""] {
+            let new = [("F3", code)];
+            assert_eq!(play(&[FIRST, gone, (&[("F2", Ruled::Fixed)], &new, &[])])[2].findings[0].tries, 0);
+        }
+        // Withdrawn means that it was wrong, not that it was repaired.
+        let withdrawn: Round = (&[("F1", Ruled::Withdrawn)], &[("F2", "x = 1")], &[]);
+        assert_eq!(play(&[FIRST, withdrawn])[1].findings[0].tries, 0);
+    }
+
+    #[test]
+    fn a_dispute_upheld_twice_stops() {
+        assert_eq!(why(&[FIRST, UPHELD]), None);
+        assert_eq!(why(&[FIRST, UPHELD, UPHELD]), Some(Why::Disagreement("F1".into())));
+        assert_eq!(why(&[FIRST, UPHELD, OPEN]), None, "one of each is neither");
+        assert_eq!(why(&[FIRST, UPHELD, (&[("F1", Ruled::Withdrawn)], &[("F2", "y = 2")], &[])]), None);
+        // Both at once: the disagreement comes first.
+        assert_eq!(why(&[FIRST, OPEN, UPHELD, UPHELD]), Some(Why::Disagreement("F1".into())));
+    }
+
+    #[test]
+    fn new_problems_go_on_until_round_five() {
+        let next: [(String, String); 5] = std::array::from_fn(|n| (format!("F{}", n + 1), format!("x = {n}")));
+        let mut rounds = Vec::new();
+        let rulings: Vec<_> = next.iter().map(|(id, _)| [(id.as_str(), Ruled::Fixed)]).collect();
+        let fresh: Vec<_> = next.iter().map(|(id, code)| [(id.as_str(), code.as_str())]).collect();
+        for n in 0..5 {
+            rounds.push((if n == 0 { &[][..] } else { &rulings[n - 1][..] }, &fresh[n][..], &[][..]));
+        }
+        let stops: Vec<_> = play(&rounds).into_iter().map(|c| c.stopped).collect();
+        assert_eq!(stops, [None, None, None, None, Some(Why::Rounds)]);
+    }
+
+    #[test]
+    fn what_nobody_repaired_did_not_fail() {
+        // F1 is disputed in an empty commit; F2 is still waiting for its turn.
+        let two: Round = (&[], &[("F1", "x = 1"), ("F2", "y = 2")], &[]);
+        let chain = play(&[two, (&[("F1", Ruled::Open), ("F2", Ruled::Open)], &[], &["F1"])]).pop().unwrap();
+        assert_eq!(chain.findings.iter().map(|t| (t.tries, t.upheld)).collect::<Vec<_>>(), [(0, 1), (0, 0)]);
+    }
+
+    #[test]
+    fn after_a_stop_it_counts_from_zero_and_an_old_file_can_be_read() {
+        let chain = start_again(play(&[FIRST, OPEN, OPEN]).pop().unwrap());
+        assert_eq!((chain.round, chain.stopped, chain.findings[0].tries), (0, None, 0));
+        assert_eq!(chain.findings[0].finding.id, "F1");
+        let old =
+            serde_json::json!({"base": "b", "branch": null, "head": "h", "round": 3, "findings": [finding("F1", "x")]});
+        let old: Chain = serde_json::from_value(old).unwrap();
+        assert_eq!((old.stopped, old.findings[0].tries, old.findings[0].upheld), (None, 0, 0));
     }
 
     #[test]

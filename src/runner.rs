@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::files::{self, Lock, now_ms};
 use crate::mask::Masker;
 use crate::project::{Project, Repo, dir_of, plain};
-use crate::state::{End, MAX_ROUNDS, Outcome, State, Wanted};
+use crate::state::{End, Outcome, State, Wanted, Why};
 use std::path::Path;
 use std::time::Duration;
 
@@ -46,17 +46,17 @@ pub fn look(project: &Project) -> Result<Look, String> {
     if unchecked.is_empty() || state.outcome(&head).is_some_and(|o| o.end != End::Broken) {
         return Ok(Look::Nothing);
     }
-    if is_stopped(&state, repo, &head) {
+    if is_stopped(&state, repo, &head, repo.branch().as_deref()).is_some() {
         return Ok(Look::Nothing);
     }
     queue(project, &head, |_| {})?;
     Ok(Look::Queued(head))
 }
 
-/// Three rounds failed: the user decides what happens next.
-pub fn is_stopped(state: &State, repo: &Repo, head: &str) -> bool {
+/// Whether the rounds of this work ended with a question to the user, and why.
+pub fn is_stopped<'a>(state: &'a State, repo: &Repo, head: &str, branch: Option<&str>) -> Option<&'a Why> {
     let base = state.unchecked(repo, head).ok().and_then(|u| crate::state::base_of(repo, &u)).unwrap_or_default();
-    state.chain(repo, head, &base, repo.branch().as_deref()).is_some_and(|at| state.chains[at].round >= MAX_ROUNDS)
+    state.chain(repo, head, &base, branch).and_then(|at| state.chains[at].stopped.as_ref())
 }
 
 pub fn queue(project: &Project, commit: &str, adjust: impl FnOnce(&mut Wanted)) -> Result<(), String> {
@@ -227,6 +227,12 @@ fn one(name: &str, dir: &Path, rules: &mut Rules) -> Result<(), String> {
     };
     let project = Repo::find(Path::new(&newest.folder)).map(|repo| Project { name: name.to_owned(), repo });
     let outcome = match (&project, rules.get()) {
+        // Asked for before the round that ended in a question: the answer comes first.
+        (Some(project), _) if stop_text(dir, project, &group).is_some() => Outcome {
+            end: End::Fail,
+            text: stop_text(dir, project, &group).unwrap_or_default(),
+            ..broken(String::new())
+        },
         (Some(project), Some(masker)) => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audit::perform(project, &group, masker, &config)))
                 .unwrap_or_else(|_| broken("Assay itself failed; `assay doctor` shows more".into()))
@@ -239,6 +245,14 @@ fn one(name: &str, dir: &Path, rules: &mut Rules) -> Result<(), String> {
         s.outcomes.retain(|o| o.commit != outcome.commit);
         s.outcomes.push(outcome);
     })
+}
+
+fn stop_text(dir: &Path, project: &Project, group: &[Wanted]) -> Option<String> {
+    let newest = group.last().filter(|_| !group.iter().any(|w| w.by_hand))?;
+    let state = State::read(dir).ok()?;
+    let why = is_stopped(&state, &project.repo, &newest.commit, newest.branch.as_deref())?;
+    let name = crate::project::short(&newest.commit);
+    Some(format!("{name} was not checked. {}", audit::ask_the_user(why, name)))
 }
 
 /// Old audits go after 30 days.

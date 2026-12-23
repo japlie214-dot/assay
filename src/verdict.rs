@@ -102,6 +102,19 @@ impl Finding {
         self.line = found.unwrap_or(if self.line > lines.len() as i64 { 0 } else { self.line });
     }
 
+    /// Whether this is the same mistake at the same line, whatever its number and its words. Without a
+    /// line there is nothing to tell two findings apart.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let line = |f: &Self| -> String {
+            let first = f.code.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+            first.trim_start_matches(['+', '-']).split_whitespace().collect()
+        };
+        self.file == other.file
+            && self.category == other.category
+            && !line(self).is_empty()
+            && line(self) == line(other)
+    }
+
     pub fn place(&self) -> String {
         match (self.file.as_str(), self.line) {
             ("", _) => String::new(),
@@ -147,9 +160,8 @@ pub struct Facts<'a> {
     /// Every number used so far in these rounds.
     pub used: &'a [String],
     pub identity: &'a str,
-    pub round: u32,
-    /// Files changed since the round before.
-    pub changed: &'a [String],
+    /// Files changed since the round before; nothing when there was none.
+    pub changed: Option<&'a [String]>,
 }
 
 /// A verdict that counts.
@@ -248,11 +260,11 @@ pub fn decide(verdict: Verdict, facts: &Facts) -> Result<Decision, Vec<String>> 
             f.severity = Severity::P2;
         }
         // A P0 is worth stopping for whenever it is found.
-        if facts.round > 1
+        if let Some(changed) = facts.changed
             && f.severity == Severity::P1
             && f.blocks()
             && !f.file.is_empty()
-            && !facts.changed.contains(&f.file)
+            && !changed.contains(&f.file)
         {
             changes.push(format!("{} does not block: {} has not changed since the last round", f.id, f.file));
             f.pre_existing = true;
@@ -346,7 +358,7 @@ mod tests {
         }
     }
     fn first() -> Facts<'static> {
-        Facts { open: &[], used: &[], identity: IDENTITY, round: 1, changed: &[] }
+        Facts { open: &[], used: &[], identity: IDENTITY, changed: None }
     }
     fn rule(id: &str, state: Ruled) -> Ruling {
         Ruling { id: id.into(), state, note: "ran the command again".into() }
@@ -418,7 +430,7 @@ mod tests {
         let open = [finding("F1", Severity::P1, Category::Correctness), finding("F2", Severity::P1, Category::Outcome)];
         let used = ["F1".to_owned(), "F2".to_owned()];
         let changed = ["src/a.rs".to_owned()];
-        let facts = Facts { open: &open, used: &used, identity: "", round: 2, changed: &changed };
+        let facts = Facts { open: &open, used: &used, identity: "", changed: Some(&changed) };
         let with = |result: &str, rulings: Vec<Ruling>, findings: Vec<Finding>| Verdict {
             rulings,
             ..verdict(result, findings)

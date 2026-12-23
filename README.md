@@ -23,7 +23,7 @@ Two things make audits much better, and Claude drafts both when you ask:
 ## What you will notice
 
 - A push that is held back for a few minutes, with the reason.
-- A question from Claude when three rounds did not settle something.
+- Now and then one question from Claude, in plain words. Claude repairs what an audit finds by itself, for as many as five rounds. You are asked when the same problem survives two repairs, when Claude and the auditor disagree twice, or when the fifth round fails too.
 - `git push` from your own terminal always works. Assay is a safety net, not a lock.
 
 To let a commit through as it is, type `! assay allow <commit> --reason "..."` in the chat (Claude gives you the line with the full path). An agent cannot do that.

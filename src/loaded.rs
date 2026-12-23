@@ -195,7 +195,8 @@ fn audit_line(project: &Project) -> Result<(String, bool), String> {
         .map(|at| &state.chains[at]);
     if runner::is_running(&project.name) {
         if let Some((commit, since)) = &state.running {
-            let round = chain.filter(|_| *commit == head).map_or(1, |c| c.round + 1);
+            let round =
+                chain.filter(|_| *commit == head).map_or(1, |c| if c.stopped.is_some() { 1 } else { c.round + 1 });
             let minutes = now_ms().saturating_sub(*since) / 60_000;
             let time = if minutes == 0 { "since a moment ago".into() } else { format!("for {minutes} min") };
             return Ok((format!("{}  round {round} of {MAX_ROUNDS}, running {time}", short(commit)), true));
@@ -205,6 +206,7 @@ fn audit_line(project: &Project) -> Result<(String, bool), String> {
         }
     }
     let last = state.outcome(&head);
+    let stopped = chain.and_then(|c| c.stopped.as_ref()).filter(|_| !unchecked.is_empty());
     let text = match last.map(|o| o.end) {
         _ if unchecked.is_empty() => match state.cleared.iter().find(|c| c.commit == head) {
             Some(c) if c.kind == Kind::Start => "Assay started from here".into(),
@@ -212,6 +214,9 @@ fn audit_line(project: &Project) -> Result<(String, bool), String> {
             Some(c) => format!("passed{}", if c.depth == Some(Depth::Journey) { ", by using it" } else { "" }),
             None => "nothing new to check".into(),
         },
+        None | Some(End::Fail) if stopped.is_some() => {
+            format!("stopped, you decide. {}", stopped.map(|w| w.text()).unwrap_or_default())
+        }
         Some(End::Fail) => {
             let open = chain.map_or(0, |c| c.findings.len());
             let round = chain.map_or(1, |c| c.round);
@@ -223,7 +228,6 @@ fn audit_line(project: &Project) -> Result<(String, bool), String> {
         Some(End::NoResult) => "no result: push stays closed".into(),
         Some(End::Broken) => "nobody could check it: push is open".into(),
         Some(End::Pass) => "passed".into(),
-        None if runner::is_stopped(&state, repo, &head) => format!("stopped after {MAX_ROUNDS} rounds: you decide"),
         None => "not checked yet".into(),
     };
     Ok((format!("{name}  {text}"), false))

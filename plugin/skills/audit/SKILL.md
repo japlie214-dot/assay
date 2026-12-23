@@ -23,7 +23,10 @@ Audits start by themselves after each commit and their findings come to you by t
 1. Repeat what it says under "Seen" before you change anything. An auditor can be wrong.
 2. It is right: repair the cause, add the test that would have caught it, commit. The new commit is checked by itself.
 3. It is wrong: leave the code alone. Write `Dispute F2: <reason, with evidence>` in the commit message; `git commit --allow-empty` is fine. The auditor rules on it.
-4. After three failed rounds Assay stops. Tell the user in plain words what is open and what you think of it, and ask.
+4. A repair that did not work: do not patch it again. Find out why, and consider another way.
+5. A repair would change what the user asked for: ask them first.
+
+A failed round is no reason to ask; the next one runs by itself. Assay stops only when going on alone leads nowhere: two repairs of the same problem did not hold, two disputes were upheld, or five rounds failed. Then repair nothing. Ask the user one question about what a person using the software would notice, without files, functions or finding numbers, with the choices and your recommendation.
 
 ## A push is held back
 Do not retry it and do not look for another way to push. If an audit is running, do other work or end your turn: the result wakes you. If the message names a command, run it in the background.

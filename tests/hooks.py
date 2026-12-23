@@ -312,7 +312,7 @@ class Audit(Case):
         done = self.tool("git commit -m Adds")
         self.assertEqual(done.returncode, 2)
         self.assertIn("app.py:2", done.stderr)
-        self.assertIn("round 1 of 3", done.stderr)
+        self.assertIn("round 1 of 5", done.stderr)
         self.assertEqual(self.gate("git push")[0], "deny")
         self.commit("Adds right", app="# sum\nprint(4)\n")
         done = self.tool("git commit -m 'Adds right'")
@@ -371,26 +371,96 @@ class Audit(Case):
         self.assertIn("No audit took place", json.loads(done.stdout)["systemMessage"])
         self.assertEqual(self.gate("git push")[0], "open")
 
-    def test_three_rounds_and_a_dispute(self):  # A6, A7
-        fail = {"verdict": {"result": "fail", "findings": [finding()]}}
-        still = {"verdict": {"result": "fail", "rulings": [{"id": "F1", "state": "open", "note": "still gives 5"}]}}
-        self.stand_in(fail, still, still, {"verdict": {"rulings": [{"id": "F1", "state": "withdrawn", "note": "the user asked for 5"}]}})
+    FAIL = {"verdict": {"result": "fail", "findings": [finding()]}}
+    STILL = {"verdict": {"result": "fail", "rulings": [{"id": "F1", "state": "open", "note": "still gives 5"}]}}
+    WITHDRAWN = {"verdict": {"rulings": [{"id": "F1", "state": "withdrawn", "note": "the user asked for 5"}]}}
+
+    def round(self, message, text):
+        self.commit(message, app=text)
+        return self.tool("git commit")
+
+    def test_a_repair_fails_twice(self):  # A7
+        self.stand_in(self.FAIL, self.STILL, self.STILL, self.STILL, self.WITHDRAWN)
         self.on()
-        for n in range(3):
-            self.commit(f"Try {n}\n\nDispute F1: the user asked\nfor five", app=f"print(5)  # {n}\n")
-            done = self.tool("git commit")
-            self.assertEqual(done.returncode, 2)
-            self.assertIn(f"round {n + 1} of 3", done.stderr)
-        self.assertIn("ask what they want", done.stderr)
-        case = sorted((self.home / "audits").glob("*/case.md"))[1].read_text(encoding="utf-8")
-        self.assertIn("The agent disputes this:** the user asked for five", case)
-        self.commit("Try 4", app="print(5)  # 4\n")
-        self.assertEqual(self.tool("git commit").returncode, 0)
-        self.assertEqual(len(self.calls()), 3, "it stopped")
-        self.assertIn("has stopped", self.gate("git push")[1])
-        self.assertEqual(self.assay("audit").returncode, 0)  # the user wanted another round
+        said = [self.round(f"Try {n}", f"print(5)  # {n}\n") for n in range(3)]
+        self.assertEqual([d.returncode for d in said], [2, 2, 2])
+        self.assertIn("round 1 of 5", said[0].stderr)
+        self.assertNotIn("did not work", said[0].stderr)
+        self.assertIn("Your repair of F1 did not work. Do not patch it again", said[1].stderr)
+        self.assertIn("If a repair would change what the user asked for, ask them first", said[1].stderr)
+        self.assertNotIn("Ask the user one question", said[1].stderr)
+        self.assertIn("it came back", said[2].stderr)
+        self.assertIn("Ask the user one question", said[2].stderr)
+        self.assertNotIn("Repair this and commit", said[2].stderr)
+        # Nothing goes on by itself, and everybody says why.
+        done = self.round("Try 4", "print(5)  # 4\n")
+        self.assertEqual((done.returncode, done.stderr, len(self.calls())), (0, "", 3))
+        for text in (self.gate("git push")[1], self.assay("status").stdout, self.assay("findings").stdout, self.assay("loaded").stdout):
+            self.assertIn("it came back: two repairs of F1 did not hold", text)
+        self.assertEqual(self.gate(f"'{PROGRAM}' allow HEAD --reason x")[0], "deny")
+        # The user wants another round: from the start, with what is open.
+        done = self.assay("audit")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("round 1 of 5", done.stdout)
+        self.assertIn("It adds wrongly", done.stdout)
+        case = sorted((self.home / "audits").glob("*/case.md"))[-1].read_text(encoding="utf-8")
+        self.assertIn("### F1", case)
+        self.assertEqual(self.round("Try 5", "print(5)  # 5\n").returncode, 2, "a push waited")
         self.assertEqual(self.nodes("assay-finding")[0]["properties"]["state"], "withdrawn")
         self.assertIsNone(self.gate("git push"))
+
+    def test_a_dispute_is_upheld_twice(self):  # A7
+        self.stand_in(self.FAIL, self.STILL, self.STILL)
+        self.on()
+        self.round("One", "print(5)\n")
+        why = "Again\n\nDispute F1: the user asked\nfor five"
+        second = self.round(why, "print(5)\n")
+        self.assertNotIn("Ask the user one question", second.stderr)
+        self.assertNotIn("Your repair", second.stderr)
+        self.assertIn("did not agree with your dispute of F1", second.stderr)
+        case = sorted((self.home / "audits").glob("*/case.md"))[1].read_text(encoding="utf-8")
+        self.assertIn("The agent disputes this:** the user asked for five", case)
+        self.assertIn("disagreement: F1", self.round(why, "print(5)\n").stderr)
+
+    def test_a_dispute_is_accepted(self):  # A6, and the opposite for A7
+        self.stand_in(self.FAIL, self.WITHDRAWN)
+        self.on()
+        self.round("One", "print(5)\n")
+        self.assertEqual(self.round("Again\n\nDispute F1: the user asked for five", "print(5)\n").returncode, 0)
+        self.assertIsNone(self.gate("git push"))
+
+    def test_new_problems_until_round_five(self):  # A7
+        steps = [self.FAIL]
+        for n in range(2, 6):
+            steps.append({"verdict": {"result": "fail", "findings": [finding(id=f"F{n}", summary=f"Problem {n}", code=f"x = {n}")],
+                                      "rulings": [{"id": f"F{n - 1}", "state": "fixed", "note": "ran it again, right now"}]}})
+        self.stand_in(*steps)
+        self.on()
+        said = [self.round(f"Try {n}", f"x = {n}\n").stderr for n in range(1, 6)]
+        self.assertEqual(["Ask the user one question" in s for s in said], [False] * 4 + [True])
+        self.assertIn("5 rounds in a row", said[4])
+
+    def test_a_commit_that_waited_while_it_stopped(self):  # A7
+        self.stand_in(self.FAIL, self.STILL, {**self.STILL, "wait": 4})
+        self.on()
+        for n in range(2):
+            self.round(f"Try {n}", f"print(5)  # {n}\n")
+        self.commit("Try 2", app="print(5)  # 2\n")
+        call = self.event("tool", hook_event_name="PostToolUse", tool_input={"command": "git commit"}, tool_response={"stdout": ""})
+        text = call.pop("input")
+        call.pop("capture_output")
+        p = subprocess.Popen(**call, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.stdin.write(text)
+        p.stdin.close()
+        for _ in range(100):
+            if len(self.calls()) == 3:
+                break
+            time.sleep(0.2)
+        done = self.round("Try 3", "print(5)  # 3\n")
+        p.wait()
+        self.assertEqual((done.returncode, len(self.calls())), (2, 3), "no fourth audit")
+        self.assertIn("was not checked. Assay stops here", done.stderr)
+        self.assertEqual(self.gate("git push")[0], "deny")
 
     def test_quick_commits_are_one_audit(self):  # A8
         self.stand_in({}, settle=3)

@@ -162,9 +162,12 @@ fn status() -> Result<i32, String> {
             Some(End::Fail | End::NoResult) => println!("Push is closed.\n\n{}", last.map_or("", |o| &o.text)),
             _ => println!("Push is closed: {many} not passed yet."),
         }
-        if last.is_none() && runner::is_stopped(&state, repo, &head) {
+        if last.is_none()
+            && let Some(why) = runner::is_stopped(&state, repo, &head, repo.branch().as_deref())
+        {
             println!(
-                "{MAX_ROUNDS} rounds failed, so Assay waits for your decision: `assay audit` for another round, or `assay allow`."
+                "Assay stopped and waits for your decision ({}): `assay audit` for another round, or `assay allow`.",
+                why.text()
             );
         }
     }
@@ -226,8 +229,11 @@ fn findings(all: bool) -> Result<i32, String> {
             continue;
         }
         println!("Open since {} (round {} of {MAX_ROUNDS}):", short(&chain.head), chain.round);
+        if let Some(why) = &chain.stopped {
+            println!("Stopped: {}.", why.text());
+        }
         for f in &chain.findings {
-            println!("{}", describe(f));
+            println!("{}", describe(&f.finding));
             shown += 1;
         }
     }

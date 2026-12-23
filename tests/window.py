@@ -179,6 +179,9 @@ class Pane(hooks.Case):
 
 
 if __name__ == "__main__":
-    live.plugin()
+    if "--as-is" in sys.argv:  # beside other tests, which use the same folder
+        sys.argv.remove("--as-is")
+    else:
+        live.plugin()
     hooks.PROGRAM = live.PLUGIN / "server" / "assay.exe"
     unittest.main()
