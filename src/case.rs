@@ -142,7 +142,7 @@ impl Case<'_> {
     fn request(&self) -> String {
         let quoted = |entries: &[Entry]| -> Vec<String> {
             let texts = entries.iter().filter_map(|e| match &e.what {
-                What::Message { text } if !is_automatic(text) => Some(text.trim()),
+                What::Message { text } => Some(text.trim()),
                 _ => None,
             });
             texts.map(|t| format!("> {}\n\n", cut(t, 5000).replace('\n', "\n> "))).collect()
@@ -275,23 +275,6 @@ impl Case<'_> {
             *out += "\nNothing was recorded.\n";
         }
     }
-}
-
-/// Messages that Claude Code wrote in the user's place.
-fn is_automatic(text: &str) -> bool {
-    let text = text.trim_start();
-    text.is_empty()
-        || [
-            "<task-notification",
-            "<system-reminder",
-            "<side-sessions-event",
-            "<ci-monitor-event",
-            "<local-command",
-            "<command-name",
-            "[SYSTEM NOTIFICATION",
-        ]
-        .iter()
-        .any(|t| text.starts_with(t))
 }
 
 fn indent(text: &str) -> String {

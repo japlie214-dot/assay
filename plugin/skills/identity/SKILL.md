@@ -4,7 +4,7 @@ description: Write or change what this project wants to be (soul, craft, voice, 
 ---
 # The project's identity
 
-The program is `"${CLAUDE_PLUGIN_ROOT}/bin/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`.
+The program is `"${CLAUDE_PLUGIN_ROOT}/server/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`.
 
 The identity belongs to the user. Write it only when they ask, show them the text, and save it only after they agree.
 

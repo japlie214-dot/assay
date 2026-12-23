@@ -57,6 +57,23 @@ pub fn record(dir: &Path, session: &str, folder: &str, agent: &str, what: What) 
     files::append_line(&path(dir), &serde_json::to_string(&entry).map_err(|e| e.to_string())?)
 }
 
+/// Messages that Claude Code wrote in the user's place.
+pub fn is_automatic(text: &str) -> bool {
+    let text = text.trim_start();
+    text.is_empty()
+        || [
+            "<task-notification",
+            "<system-reminder",
+            "<side-sessions-event",
+            "<ci-monitor-event",
+            "<local-command",
+            "<command-name",
+            "[SYSTEM NOTIFICATION",
+        ]
+        .iter()
+        .any(|t| text.starts_with(t))
+}
+
 /// The end of an output: what a person looks at first.
 pub fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();

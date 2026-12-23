@@ -127,6 +127,8 @@ fn clean(command: &mut Command, temp: &Path, config: &Config) {
     for name in ["TEMP", "TMP", "TMPDIR"] {
         command.env(name, temp);
     }
+    // Without them memb and Assay use the person's real folders, and an audit of either would, too.
+    command.env("MEMB_DATA_DIR", temp.join("memb").join("data")).env("ASSAY_HOME", temp.join("assay"));
     command
         .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", config.compact_at_tokens.max(100_000).to_string())
         .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")

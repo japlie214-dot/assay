@@ -68,8 +68,8 @@ def build(tag):
     folder = dist / "plugin"
     shutil.rmtree(folder, ignore_errors=True)
     shutil.copytree(ROOT / "plugin", folder)
-    (folder / "bin").mkdir()
-    shutil.copyfile(PROGRAM, folder / "bin" / "assay.exe")
+    (folder / "server").mkdir()
+    shutil.copyfile(PROGRAM, folder / "server" / "assay.exe")
     for name in ("README.md", "THIRD-PARTY.md"):
         shutil.copyfile(ROOT / name, folder / name)
     archive = dist / f"assay-{number}.zip"
@@ -79,7 +79,7 @@ def build(tag):
             z.writestr(zipfile.ZipInfo(path.relative_to(folder).as_posix()), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(archive) as z:
         names = set(z.namelist())
-        if z.testzip() or not {".claude-plugin/plugin.json", "hooks/hooks.json", "bin/assay.exe", "skills/audit/SKILL.md"} <= names:
+        if z.testzip() or not {".claude-plugin/plugin.json", "hooks/hooks.json", "server/assay.exe", "skills/audit/SKILL.md"} <= names:
             raise ValueError("the packed file is not complete")
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     text = json.dumps(marketplace(number, sha), indent=2) + "\n"

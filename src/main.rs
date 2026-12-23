@@ -60,6 +60,9 @@ fn main() {
         }
         return;
     }
+    if let ["start-runner", name] = words.as_slice() {
+        std::process::exit(i32::from(runner::start_and_leave(name).is_err()));
+    }
     match commands::run(&words) {
         Ok(code) => std::process::exit(code),
         Err(why) => {

@@ -83,18 +83,26 @@ pub fn queue(project: &Project, commit: &str, adjust: impl FnOnce(&mut Wanted)) 
     Ok(())
 }
 
-/// Starts the runner so that it outlives this process and everything above it.
+/// Starts the runner so that it outlives this process and everything above it. When a session is
+/// closed, Windows ends the hook with all its children. So a process in between starts the runner and
+/// leaves: the runner is then nobody's child.
 fn start(name: &str) -> Result<(), String> {
+    let status = spawn(&["start-runner", name]).and_then(|mut c| c.wait()).map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err("the audit could not be started".into()) }
+}
+
+/// What the process in between does.
+pub fn start_and_leave(name: &str) -> Result<(), String> {
+    spawn(&["runner", name]).map(drop).map_err(|e| format!("the audit could not be started: {e}"))
+}
+
+fn spawn(words: &[&str]) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    let spawn = |flags: u32| {
+    let program = std::env::current_exe()?;
+    let with = |flags: u32| {
         let mut command = Command::new(&program);
-        command
-            .args(["runner", name])
-            .current_dir(files::home())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        command.args(words).current_dir(files::home());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, flags);
         #[cfg(not(windows))]
@@ -102,18 +110,17 @@ fn start(name: &str) -> Result<(), String> {
         command.spawn()
     };
     #[cfg(windows)]
-    let child = {
+    {
         use windows_sys::Win32::System::Threading::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
         };
         keep_own_handles();
+        let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         // Not every job lets its members leave.
-        spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
-            .or_else(|_| spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP))
-    };
+        with(flags | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| with(flags))
+    }
     #[cfg(not(windows))]
-    let child = spawn(0);
-    child.map(drop).map_err(|e| format!("the audit could not be started: {e}"))
+    with(0)
 }
 
 /// Without this the runner inherits the pipes of the hook, and Claude Code waits for them to close.
@@ -132,7 +139,7 @@ fn keep_own_handles() {
 /// The runner: audits what is wanted for one project until nothing is left.
 pub fn run(name: &str) -> Result<(), String> {
     let dir = dir_of(name);
-    let mut masker = None;
+    let mut rules = Rules::Loading(std::thread::spawn(Masker::load));
     loop {
         // Somebody who only looks whether a runner lives holds the lock for a blink.
         let mut mine = None;
@@ -147,7 +154,7 @@ pub fn run(name: &str) -> Result<(), String> {
             return Ok(());
         }
         while !State::read(&dir)?.wanted.is_empty() {
-            one(name, &dir, &mut masker)?;
+            one(name, &dir, &mut rules)?;
         }
         drop(mine);
         // A commit may have come between the last look and the end of the lock.
@@ -158,7 +165,29 @@ pub fn run(name: &str) -> Result<(), String> {
     }
 }
 
-fn one(name: &str, dir: &Path, masker: &mut Option<Masker>) -> Result<(), String> {
+/// The rules that hide credentials take seconds to load: that happens while it is quiet after a
+/// commit anyway.
+enum Rules {
+    Loading(std::thread::JoinHandle<Result<Masker, String>>),
+    Ready(Option<Masker>),
+}
+
+impl Rules {
+    fn get(&mut self) -> Option<&Masker> {
+        if let Self::Loading(_) = self
+            && let Self::Loading(thread) = std::mem::replace(self, Self::Ready(None))
+        {
+            let loaded = thread.join().unwrap_or_else(|_| Err("the rules could not be loaded".into()));
+            *self = Self::Ready(loaded.inspect_err(|e| files::note_error("runner", e)).ok());
+        }
+        match self {
+            Self::Ready(masker) => masker.as_ref(),
+            Self::Loading(_) => None,
+        }
+    }
+}
+
+fn one(name: &str, dir: &Path, rules: &mut Rules) -> Result<(), String> {
     let config = Config::load();
     let quiet_ms = config.settle_seconds * 1000;
     loop {
@@ -196,11 +225,8 @@ fn one(name: &str, dir: &Path, masker: &mut Option<Masker>) -> Result<(), String
         release: false,
         delivered: false,
     };
-    if masker.is_none() {
-        *masker = Masker::load().inspect_err(|e| files::note_error("runner", e)).ok();
-    }
     let project = Repo::find(Path::new(&newest.folder)).map(|repo| Project { name: name.to_owned(), repo });
-    let outcome = match (&project, masker.as_ref()) {
+    let outcome = match (&project, rules.get()) {
         (Some(project), Some(masker)) => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audit::perform(project, &group, masker, &config)))
                 .unwrap_or_else(|_| broken("Assay itself failed; `assay doctor` shows more".into()))

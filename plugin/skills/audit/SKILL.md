@@ -4,7 +4,7 @@ description: Work with Assay's audits of this project. Use when the user asks to
 ---
 # Assay's audits
 
-The program is `"${CLAUDE_PLUGIN_ROOT}/bin/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`. Run it inside the project.
+The program is `"${CLAUDE_PLUGIN_ROOT}/server/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`. Run it inside the project.
 
 Audits start by themselves after each commit and their findings come to you by themselves. Most of the time there is nothing to do here.
 

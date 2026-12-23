@@ -179,6 +179,7 @@ class Recorder(Case):
         self.tool("python -m pytest", out="1 passed")
         self.tool("python -m pytest -k b", failed="Exit code 1\nE assert 1 == 2")
         self.hook("stop", hook_event_name="Stop", last_assistant_message="All done.")
+        self.hook("prompt", prompt="<task-notification>\nAssay found a problem</task-notification>")
         kinds = [(e["k"], e.get("ok")) for e in self.log()]
         self.assertEqual(kinds, [("message", None), ("file", True), ("command", True), ("command", False), ("report", None)])
         entries = self.log()
@@ -204,15 +205,21 @@ class Recorder(Case):
             "file": dict(tool_input={"file_path": str(self.repo / "app.py")}),
             "ui": dict(tool_input={"file_path": str(self.repo / "app.py")}),
         }
-        for name, event in calls.items():
+        def middle(call):
             times = []
             for _ in range(50):
-                call = self.event(name, **event)
                 start = time.perf_counter()
                 subprocess.run(**call)
                 times.append((time.perf_counter() - start) * 1000)
-            print(f"\n  hook {name}: {statistics.median(times):.0f} ms", end="")
-            self.assertLess(statistics.median(times), 50, name)
+            return statistics.median(times)
+
+        # Windows needs its time to start any program; what counts is what Assay adds.
+        empty = middle({"args": [str(PROGRAM), "--version"], "capture_output": True})
+        print(f"\n  starting a program: {empty:.0f} ms", end="")
+        for name, event in calls.items():
+            whole = middle(self.event(name, **event))
+            print(f"\n  hook {name}: {whole:.0f} ms", end="")
+            self.assertLess(whole - empty, 20, name)
 
 
 class Gate(Case):
@@ -301,7 +308,7 @@ class Audit(Case):
         self.assertEqual(self.gate("git push")[0], "deny")
         self.commit("Adds right", app="# sum\nprint(4)\n")
         done = self.tool("git commit -m 'Adds right'")
-        self.assertEqual(done.returncode, 2)  # the push from before still waits? No: another commit.
+        self.assertEqual(done.returncode, 2, "the agent tried to push before, so it hears that it may now")
         self.assertIsNone(self.gate("git push"))
         case = [p.read_text(encoding="utf-8") for p in sorted((self.home / "audits").glob("*/case.md"))]
         self.assertIn("Add two and two", case[0])
@@ -322,8 +329,9 @@ class Audit(Case):
         self.env["CLAUDE_CODE_SESSION_ID"] = "secret"
         self.assertEqual(self.assay("audit").returncode, 0)
         call = self.calls()[0]
-        self.assertNotIn("MEMB_DATA_DIR", call["env"])
-        self.assertNotIn("ASSAY_HOME", call["env"])
+        for name in ("MEMB_DATA_DIR", "ASSAY_HOME"):  # never the real ones, nor the session's
+            self.assertIn("audits", call["env"][name])
+            self.assertNotEqual(call["env"][name], self.env[name])
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", call["env"])
         self.assertIn("audits", call["env"]["TEMP"])
         self.assertTrue(call["cwd"].endswith("work"))

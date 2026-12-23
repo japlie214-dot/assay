@@ -4,7 +4,7 @@ description: Write or change the run card that tells Assay's auditor how to star
 ---
 # The run card
 
-The program is `"${CLAUDE_PLUGIN_ROOT}/bin/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`.
+The program is `"${CLAUDE_PLUGIN_ROOT}/server/assay.exe"`; in PowerShell put `& ` before the quoted path. Below it is written as `assay`.
 
 The reader is a tester who has never seen the project, sits in a fresh copy of the commit, and has a full shell. Nothing that git ignores is in that copy: no build results, no installed packages, no `.env`.
 

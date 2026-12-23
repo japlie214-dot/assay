@@ -11,7 +11,10 @@ pub fn write(project: &Project, event: &Event, what: What) -> Result<(), String>
 }
 
 pub fn prompt(event: &Event) -> Result<Answer, String> {
-    if let Some(project) = Project::of(&event.folder())? {
+    // A finding that wakes the agent arrives as a prompt, too.
+    if !recorder::is_automatic(event.text("prompt"))
+        && let Some(project) = Project::of(&event.folder())?
+    {
         write(&project, event, What::Message { text: cut(event.text("prompt"), 8000) })?;
     }
     Ok(Answer::default())

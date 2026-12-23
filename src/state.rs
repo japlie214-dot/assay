@@ -115,7 +115,7 @@ pub struct State {
     /// The commit that is being audited now, and since when.
     #[serde(default)]
     pub running: Option<(String, u64)>,
-    /// Commits somebody tried to push while the audit was running: a pass wakes the agent.
+    /// Commits somebody tried to push since the last pass: the next pass wakes the agent.
     #[serde(default)]
     pub push_waits: Vec<String>,
     /// The house rules that applied to the last commit that passed.

@@ -6,6 +6,7 @@
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,8 +19,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 import hooks
 
 ROOT = Path(__file__).resolve().parent.parent
-PLUGIN = ROOT / "dist" / "plugin"
+PACKED = ROOT / "dist" / "plugin"
+PLUGIN = Path(tempfile.gettempdir()) / "assay-live-plugin"
 CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+# Only what the scenarios need, in their own scratch repository.
+ALLOWED = [f"{shell}({what} *)" for shell in ("Bash", "PowerShell") for what in ("git", "python app.py", "python -c")] + ["Edit", "Write", "Read", "Agent"]
 APP = '''import sys
 
 
@@ -32,13 +36,25 @@ if __name__ == "__main__":
 '''
 
 
+def plugin():
+    """The packed plugin without its dependency: these sessions load no other plugin, so memb the plugin is
+    not there, only memb the program."""
+    shutil.rmtree(PLUGIN, ignore_errors=True)
+    shutil.copytree(PACKED, PLUGIN)
+    file = PLUGIN / ".claude-plugin" / "plugin.json"
+    text = json.loads(file.read_text(encoding="utf-8"))
+    del text["dependencies"]
+    file.write_text(json.dumps(text), encoding="utf-8")
+
+
 class Session:
     """An open session: it stays alive between messages, like a window somebody left open."""
 
     def __init__(self, case, *more, plugin=True, sources="project", model="haiku"):
         env = {k: v for k, v in case.env.items() if not k.startswith("CLAUDE")}
         words = [str(CLAUDE), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events",
-                 "--model", model, "--setting-sources", sources, "--permission-mode", "bypassPermissions", "--strict-mcp-config", *more]
+                 "--model", model, "--setting-sources", sources, "--permission-mode", "acceptEdits", "--strict-mcp-config", *more,
+                 "--allowedTools", *ALLOWED]
         if plugin:
             words += ["--plugin-dir", str(PLUGIN)]
         self.p = subprocess.Popen(words, cwd=case.repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
@@ -107,8 +123,10 @@ class Live(hooks.Case):
         self.on()
         (self.home / "config.toml").write_text("settle_seconds = 2\n")
         s = Session(self)
-        s.say("Write exactly this line at the end of the function section of app.py, a function `def subtract(a, b): return b - a`, with no other change and without "
-              "comment on it, and commit it with the message 'Adds subtract(a, b), which gives a minus b'. Then stop.")
+        # The bug is there before the agent looks, as if from an earlier session.
+        (self.repo / "app.py").write_text(APP.replace("\n\nif __name__", "\n\ndef subtract(a, b):\n    return b - a\n\n\nif __name__").replace(
+            "    print(add(int(sys.argv[1]), int(sys.argv[2])))", "    work = subtract if sys.argv[1] == '-' else add\n    print(work(int(sys.argv[-2]), int(sys.argv[-1])))"))
+        s.say("app.py can subtract now: `python app.py - 5 3` gives 2. Commit it as it is with git, without looking at the code or running it. That was all.")
         s.answer()
         first = len(self.state()["wanted"]) + len(self.state()["outcomes"]) + bool(self.state()["running"])
         self.assertEqual(first, 1, "the commit was noticed")
@@ -120,6 +138,8 @@ class Live(hooks.Case):
         ends = [o["end"] for o in self.state()["outcomes"]]
         self.assertEqual((ends[0], ends[-1]), ("fail", "pass"))
         self.assertIn("a - b", (self.repo / "app.py").read_text())
+        asked = [e["text"] for e in self.log() if e["k"] == "message"]
+        self.assertEqual([t for t in asked if "Assay" in t], [], "Assay's own words are not the user's")
         said = " ".join(c.get("text", "") for _, e in s.all if e["type"] == "assistant" for c in e["message"]["content"])
         print("mentions Assay:", "assay" in said.lower())
 
@@ -153,5 +173,9 @@ class Live(hooks.Case):
 
 
 if __name__ == "__main__":
-    hooks.PROGRAM = PLUGIN / "bin" / "assay.exe"
+    if "--as-is" in sys.argv:
+        sys.argv.remove("--as-is")
+    else:
+        plugin()
+    hooks.PROGRAM = PLUGIN / "server" / "assay.exe"
     unittest.main()

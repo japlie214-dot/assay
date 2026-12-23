@@ -39,11 +39,13 @@ pub fn after(event: &Event) -> Result<Answer, String> {
     let Some((project, commit)) = waits.into_iter().next() else { return Ok(Answer::default()) };
     match runner::wait(&project, &commit, LONGEST)? {
         Waited::Done(outcome) if runner::claim(&project.dir(), &commit)? => {
-            // Somebody was told to wait for this pass.
+            // Somebody tried to push since the last pass, perhaps before a repair: tell them it is open.
             let is_awaited = State::change(&project.dir(), |s| {
-                let before = s.push_waits.len();
-                s.push_waits.retain(|c| *c != commit);
-                s.push_waits.len() < before
+                let waited = !s.push_waits.is_empty();
+                if outcome.end != End::Fail {
+                    s.push_waits.clear();
+                }
+                waited
             })?;
             let quiet = matches!(outcome.end, End::Pass | End::Broken) && !is_awaited;
             Ok(if quiet {
