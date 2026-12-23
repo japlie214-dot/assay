@@ -11,11 +11,11 @@
     {
       "name": "assay",
       "description": "Checks every commit the way a careful person would: reads it, tests it, uses the software, and asks whether it is still true to the project. Needs memb. Windows.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": {
         "source": "archive",
-        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.1.0/assay-0.1.0.zip",
-        "sha256": "3616f0aff6e3d0cf2618e098293d6331eea0a654b9265d5c0b462549b9c67d16"
+        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.1.1/assay-0.1.1.zip",
+        "sha256": "160daeea6d6ba43f455b95c25d3b7168bf7c4fd11d33bea8e9392cf3b51ec38c"
       }
     }
   ]
