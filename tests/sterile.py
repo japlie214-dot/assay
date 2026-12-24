@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import hooks
 
 CLAUDE = Path.home() / ".local" / "bin" / f"claude{hooks.EXE}"
+BROWSER = os.environ.get("ASSAY_TEST_BROWSER")  # the full path, where there is no Google Chrome
 WORD = "PINEAPPLE"
 PAGE = '''<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Counter</title>
@@ -91,6 +92,8 @@ class Sterile(hooks.Case):
         self.on()
         card = self.room / "card.md"
         card.write_text("A page with a counter.\n\nBrowser: yes\n\n## Start\n`python -m http.server 8765 --bind 127.0.0.1` in the background, then open http://127.0.0.1:8765/index.html with the browser tools.\n\n## Never\nOther sites.\n")
+        if BROWSER:
+            (self.home / "config.toml").write_text(f"browser_path = '{BROWSER}'\n")
         self.assay("runcard", "set", str(card))
         self.assay("runcard", "approve")
         self.hook("prompt", prompt="Add a button that sets the counter back to 0, and counting must start from 0 again after it.")
@@ -104,6 +107,7 @@ class Sterile(hooks.Case):
         self.assertEqual([s["name"] for s in init["mcp_servers"]], ["browser"])
         self.assertEqual(init["skills"], [])
         self.assertFalse(self.sprung.exists())
+        self.assertTrue(any(u.startswith("mcp__browser") and "navigate" not in u for u in used), "it started, and the page was used")
         self.assertTrue(any(u.startswith("mcp__browser") for u in used))
         self.assertEqual(done.returncode, 1, "the count goes on from the old number: only a click shows it")
 

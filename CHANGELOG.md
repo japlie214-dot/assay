@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 - Assay works on Linux (x86-64), as the plugin `assay-linux`. It needs `memb-linux`.
 - The auditor's servers and other programs in the background end with it on Linux too, and an audit goes on when the session that asked for it is closed.
 - On Linux the folder `.assay` can be read by nobody else, and times are those of your own clock.
+- `browser_path` in `config.toml` names another browser built on Chromium for the auditor, such as Helium or Brave. On Linux it is found by itself where Google Chrome is missing. `assay doctor` says which one is used.
 
 ## 0.1.3
 - A hook that is too slow now ends by itself, before Claude Code ends it, and leaves a line in `errors.log`. Before, a memb or git that hung was cut off without a trace, and a push went through without a word that nobody had checked it.

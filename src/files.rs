@@ -129,6 +129,31 @@ pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
+/// A new folder for the temporary files of one audit. Outside Windows not in `beside`, but in the
+/// system's own place: Chromium and others put a socket there, whose path may have about 100 characters.
+pub fn temp_folder(beside: &Path) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let _ = beside;
+        let mut name = std::env::temp_dir().join("assay-XXXXXX").as_os_str().as_bytes().to_vec();
+        name.push(0);
+        // SAFETY: a text of this function that ends with a zero; the call changes only the six letters. It
+        // makes a folder that was not there and that nobody else can open.
+        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        name.pop();
+        Ok(std::ffi::OsString::from_vec(name).into())
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = beside.join("temp");
+        make_folder(&dir)?;
+        Ok(dir)
+    }
+}
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     match fs::read_to_string(path) {
         Ok(text) => {
@@ -307,6 +332,9 @@ mod tests {
         let made = dir.join("a").join("b");
         make_folder(&made).unwrap();
         assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        let temp = temp_folder(&dir).unwrap();
+        assert_eq!(fs::metadata(&temp).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(remove_folder(&temp));
         // As the module cache of Go leaves them.
         fs::write(made.join("x"), "x").unwrap();
         fs::set_permissions(&made, fs::Permissions::from_mode(0o500)).unwrap();

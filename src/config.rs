@@ -25,6 +25,8 @@ pub struct Config {
     pub memb: Option<String>,
     /// The one server that a project with `browser: yes` gets.
     pub browser: Vec<String>,
+    /// The program of a browser built on Chromium, for that server to use in place of Google Chrome.
+    pub browser_path: Option<String>,
 }
 
 impl Default for Config {
@@ -40,6 +42,7 @@ impl Default for Config {
             claude: None,
             memb: None,
             browser: ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"].map(String::from).into(),
+            browser_path: None,
         }
     }
 }

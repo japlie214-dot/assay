@@ -469,10 +469,14 @@ class Audit(Case):
         self.assertEqual(self.assay("audit").returncode, 0)
         call = self.calls()[0]
         for name in ("MEMB_DATA_DIR", "ASSAY_HOME"):  # never the real ones, nor the session's
-            self.assertIn("audits", call["env"][name])
+            self.assertTrue(call["env"][name].startswith(call["env"]["TEMP"]))
             self.assertNotEqual(call["env"][name], self.env[name])
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", call["env"])
-        self.assertIn("audits", call["env"]["TEMP"])
+        if WINDOWS:
+            self.assertIn("audits", call["env"]["TEMP"])
+        else:  # short, or Chromium cannot start
+            self.assertRegex(call["env"]["TEMP"], r"/assay-\w{6}$")
+        self.assertFalse(Path(call["env"]["TEMP"]).exists())
         self.assertTrue(call["cwd"].endswith("work"))
         for flag in ("--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
             self.assertIn(flag, call["args"])

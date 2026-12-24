@@ -517,7 +517,18 @@ fn doctor() -> Result<i32, String> {
     );
     say("git", project::git(&std::env::temp_dir(), &["--version"]));
     say("memb", memb::version().map(|v| format!("{v} at {}", memb::program().display())));
-    let claude = auditor::program(&config.unwrap_or_default())
+    let config = config.unwrap_or_default();
+    match auditor::browser(&config) {
+        Some(path) if std::path::Path::new(&path).is_file() => say("browser", Ok(path)),
+        Some(path) => {
+            say("browser", Err(format!("there is no {path}; set `browser_path` in config.toml to its full path")))
+        }
+        None if config.browser != Config::default().browser => println!("info  browser: {}", config.browser.join(" ")),
+        None => {
+            println!("info  browser: Google Chrome, where it is installed; `browser_path` in config.toml names another")
+        }
+    }
+    let claude = auditor::program(&config)
         .ok_or_else(|| "Claude Code was not found; set `claude` in config.toml to its full path".to_owned());
     say(
         "claude",

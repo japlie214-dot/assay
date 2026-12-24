@@ -593,12 +593,11 @@ impl Room {
         let dir = files::home().join("audits").join(id);
         let room = Self {
             work: dir.join("work"),
-            temp: dir.join("temp"),
+            temp: files::temp_folder(&dir).map_err(|e| format!("no folder for temporary files: {e}"))?,
             case: dir.join("case.md"),
             prompt: dir.join("auditor.md"),
             dir,
         };
-        std::fs::create_dir_all(&room.temp).map_err(|e| format!("{}: {e}", room.temp.display()))?;
         files::replace(&room.case, case).map_err(|e| e.to_string())?;
         files::replace(&room.prompt, auditor::PROMPT).map_err(|e| e.to_string())?;
         // Shares the stored commits and writes nothing into the real repository, not even the note a
