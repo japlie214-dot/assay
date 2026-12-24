@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import stat
 import statistics
 import subprocess
@@ -18,15 +19,33 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROGRAM = ROOT / "target" / "release" / "assay.exe"
-MEMB = Path.home() / ".memberBerries" / "bin" / "memb.exe"
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
+PROGRAM = ROOT / "target" / "release" / f"assay{EXE}"
+MEMB = Path.home() / ".memberBerries" / "bin" / f"memb{EXE}"
 # In halves, so that this file holds nothing that looks like a key.
 KEY = "AKIA" + "Q3EGRT7NPLX5VZ2M"
 
 
+def end_with_children(pid):
+    """What closing a session does to a program: it goes, and so does everything below it."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        return
+    below = [pid]
+    for one in below:
+        found = subprocess.run(["ps", "-o", "pid=", "--ppid", str(one)], capture_output=True, encoding="utf-8").stdout
+        below += map(int, found.split())
+    for one in below:
+        try:
+            os.kill(one, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def clean(folder):
     def again(func, path, _):
-        os.chmod(path, stat.S_IWRITE)
+        os.chmod(path, stat.S_IWRITE if WINDOWS else stat.S_IRWXU)
         func(path)
     for _ in range(10):
         try:
@@ -90,8 +109,6 @@ class Case(unittest.TestCase):
         """A program in the auditor's place that gives these verdicts, one for each call."""
         (self.room / "plan.json").write_text(json.dumps(steps), encoding="utf-8")
         (self.room / "stand_in.py").write_text(STAND_IN, encoding="utf-8")
-        runner = self.room / "claude.cmd"
-        runner.write_text(f'@"{sys.executable}" "{self.room / "stand_in.py"}" %*\n')
         # A .cmd cannot take JSON in its arguments, so the stand-in is a tiny program of its own.
         exe = stand_in_exe()
         env = str(self.room / "stand_in.py").replace("\\", "/")
@@ -168,7 +185,7 @@ class Case(unittest.TestCase):
 
 def stand_in_exe():
     """Rust compiles in a moment what a batch file cannot do: pass every argument on unchanged."""
-    exe = Path(tempfile.gettempdir()) / "assay-stand-in" / "claude.exe"
+    exe = Path(tempfile.gettempdir()) / "assay-stand-in" / f"claude{EXE}"
     if not exe.exists():
         exe.parent.mkdir(exist_ok=True)
         source = exe.with_name("main.rs")
@@ -181,7 +198,7 @@ std::process::exit(s.code().unwrap_or(1))}''')
 
 def slow_memb_exe():
     """A memb that says its version and then never answers; with SLOW_MEMB=all not even that."""
-    exe = Path(tempfile.gettempdir()) / "assay-stand-in" / "slow-memb.exe"
+    exe = Path(tempfile.gettempdir()) / "assay-stand-in" / f"slow-memb{EXE}"
     if not exe.exists():
         exe.parent.mkdir(exist_ok=True)
         source = exe.with_name("slow.rs")
@@ -307,10 +324,15 @@ class Gate(Case):
         self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow {head} --reason x")[0], "deny")
         self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow $(git rev-parse --short HEAD) --reason ok")[0], "deny")
         # A copy with another name is not seen here, and so it may not do it.
-        copy = self.room / "ax.exe"
-        shutil.copyfile(PROGRAM, copy)
+        copy = self.room / f"ax{EXE}"
+        shutil.copy(PROGRAM, copy)
         done = subprocess.run([str(copy), "allow", head, "--reason", "a hurry"], cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
         self.assertEqual((done.returncode, "named assay" in done.stderr), (1, True))
+        if not WINDOWS:  # nor is the script that starts it for the hooks
+            shutil.copy(PROGRAM, self.room / "assay")
+            script = shutil.copy(ROOT / "packages" / "linux" / "assay.sh", self.room)
+            start = lambda *words: subprocess.run(["sh", script, *words], cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
+            self.assertEqual((start("allow", head, "--reason", "a hurry").returncode, start("loaded").returncode), (1, 0))
         for command in ("$ufw allow 22", "case $x in allow) echo ok;; esac", "direnv allow; gh issue close 5 --reason done"):
             self.assertIsNone(self.gate(command), command)
         self.assertEqual(self.gate('& (Get-Command assay).Source allow HEAD ("--rea"+"son") ok')[0], "deny")
@@ -326,7 +348,7 @@ class Gate(Case):
             kind, text = self.gate("git push", env)
             self.assertEqual(kind, "open")
             self.assertIn("No audit took place", text)
-        (self.home / "config.toml").write_text("memb = 'C:/nowhere/memb.exe'\n")
+        (self.home / "config.toml").write_text("memb = '/nowhere/memb.exe'\n")
         self.assertEqual(self.gate("git push")[0], "open")
         (self.home / "config.toml").unlink()
         (self.home / "projects" / "demo" / "state.json").write_text("{broken")
@@ -375,9 +397,12 @@ class Gate(Case):
         """Another process sits on the state: also then nothing hangs, and it is written down."""
         self.on()
         self.commit("One", app="1\n")
-        holder = subprocess.Popen(["powershell", "-NoProfile", "-Command",
-                                   f"$f=[IO.File]::Open('{self.home / 'projects' / 'demo' / 'state.lock'}','OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,[long]::MaxValue); 'held'; Start-Sleep 60"],
-                                  stdout=subprocess.PIPE, encoding="utf-8")
+        lock = self.home / "projects" / "demo" / "state.lock"
+        if WINDOWS:
+            words = ["powershell", "-NoProfile", "-Command", f"$f=[IO.File]::Open('{lock}','OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,[long]::MaxValue); 'held'; Start-Sleep 60"]
+        else:
+            words = [sys.executable, "-c", f"import fcntl,time; f=open({str(lock)!r},'a'); fcntl.flock(f,fcntl.LOCK_EX); print('held',flush=True); time.sleep(60)"]
+        holder = subprocess.Popen(words, stdout=subprocess.PIPE, encoding="utf-8")
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
             start = time.perf_counter()
@@ -636,7 +661,7 @@ class Audit(Case):
         p.stdin.write(text)
         p.stdin.close()
         until(lambda: self.state()["running"])
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+        end_with_children(p.pid)
         p.wait()
         until(lambda: self.state()["outcomes"])
         self.assertIn("It adds wrongly", self.session(source="resume")[0])
@@ -652,7 +677,7 @@ class Audit(Case):
         self.assertIn("passed", p.communicate()[0])
         self.assertEqual(p.returncode, 0)
         self.assertNotIn(str(self.repo).lower(), next((self.home / "audits").glob("*/case.md")).read_text(encoding="utf-8").lower())
-        self.stand_in({"ran": [f"echo x > {self.repo}\\new.py"]})
+        self.stand_in({"ran": [f"echo x > {self.repo / 'new.py'}"]})
         (self.room / "plan.calls").unlink()
         self.commit("Two", app="2\n")
 
@@ -717,9 +742,11 @@ class Saved(Case):
         self.commit("One", app="1\n")
         self.assertEqual(self.assay("audit").returncode, 1)
         state = self.home / "projects" / "demo" / "state.json"
-        state.chmod(stat.S_IREAD)
+        # Outside Windows a file is replaced by changing its folder.
+        shut, mode = (state, stat.S_IREAD) if WINDOWS else (state.parent, stat.S_IREAD | stat.S_IXUSR)
+        shut.chmod(mode)
         kind, text = self.gate("git push")
-        state.chmod(stat.S_IWRITE)
+        shut.chmod(stat.S_IWRITE if WINDOWS else stat.S_IRWXU)
         self.assertEqual((kind, "It adds wrongly" in text), ("deny", True))
         with (self.home / "config.toml").open("a") as f:
             f.write(f"memb = '{slow_memb_exe()}'\n")
@@ -801,7 +828,7 @@ class Swarm(Case):
 
 class Memb(Case):
     def test_one_clear_line_each(self):  # M1
-        (self.home / "config.toml").write_text("memb = 'C:/nowhere/memb.exe'\n")
+        (self.home / "config.toml").write_text("memb = '/nowhere/memb.exe'\n")
         done = self.assay("init")
         self.assertEqual((done.returncode, len(done.stderr.strip().splitlines())), (1, 1))
         self.assertIn("needs memb", done.stderr)
@@ -851,7 +878,7 @@ class Identity(Case):
         write = lambda path, env=None: self.hook("ui", env, hook_event_name="PreToolUse", tool_name="Write", tool_input={"file_path": str(self.repo / path)}).stdout
         self.assertEqual(write("app.py"), "")
         self.assertEqual(write("b.css", {"MEMB_OFF": "1"}), "", "switched off is off")
-        self.assertIn("Grey and calm", write("web\\new\\a.html"))
+        self.assertIn("Grey and calm", write(os.path.join("web", "new", "a.html")))
         self.assertEqual(write("b.css"), "", "once for a session")
         self.session("identity-2", "compact")
         (self.home / "config.toml").write_text(f"memb = '{slow_memb_exe()}'\n")

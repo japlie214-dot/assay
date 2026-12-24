@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+EXE = ".exe" if sys.platform == "win32" else ""
 CASES = ROOT / "evals" / "cases"
 NEAR = 5  # lines
 
@@ -117,7 +118,7 @@ def audit(case, program, keep):
         verdict = room_of / "verdict.json"
         raw = json.loads(verdict.read_text(encoding="utf-8")) if verdict.exists() else {}
         nodes = room / "nodes.json"
-        memb = Path.home() / ".memberBerries" / "bin" / "memb.exe"
+        memb = Path.home() / ".memberBerries" / "bin" / f"memb{EXE}"
         run([memb, "export", f"assay-{case['id'][:3].lower()}", "--out", nodes], room, env, check=False)
         saved = {}
         if nodes.exists():
@@ -194,7 +195,7 @@ def main():
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--times", type=int, default=1, help="run every case so often")
-    parser.add_argument("--program", type=Path, default=ROOT / "target" / "release" / "assay.exe")
+    parser.add_argument("--program", type=Path, default=ROOT / "target" / "release" / f"assay{EXE}")
     args = parser.parse_args()
     cases = load(args.cases.split(",") if args.cases else None)
     if args.check:
@@ -209,8 +210,8 @@ def main():
             remove(room)
         return bad
     # One auditor per ASSAY_HOME; each case has its own, so several can run side by side here.
-    program = Path(tempfile.mkdtemp(prefix="assay-eval-bin-")) / "assay.exe"
-    shutil.copyfile(args.program, program)
+    program = Path(tempfile.mkdtemp(prefix="assay-eval-bin-")) / f"assay{EXE}"
+    shutil.copy(args.program, program)
     results = []
     folder = ROOT / "evals" / "results"
     folder.mkdir(exist_ok=True)

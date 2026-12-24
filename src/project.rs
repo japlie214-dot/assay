@@ -47,6 +47,14 @@ pub fn plain(path: &Path) -> String {
 /// The path as the disk has it, with forward slashes. Of a file that does not exist yet, the folders
 /// that do.
 fn real(path: &Path) -> String {
+    // Windows takes `x/..` away before it looks; elsewhere `x` must be there.
+    let tidied;
+    let path = if cfg!(windows) || path.exists() {
+        path
+    } else {
+        tidied = tidy(path);
+        &tidied
+    };
     let mut missing = Vec::new();
     let mut at = path;
     let mut found = loop {

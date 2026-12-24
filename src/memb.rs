@@ -58,10 +58,10 @@ pub const FORMS: [&str; 4] = [
 ];
 
 pub fn program() -> PathBuf {
-    Config::load()
-        .memb
-        .map(PathBuf::from)
-        .unwrap_or_else(|| files::user_folder().join(".memberBerries").join("bin").join("memb.exe"))
+    Config::load().memb.map(PathBuf::from).unwrap_or_else(|| {
+        let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+        files::user_folder().join(".memberBerries").join("bin").join(name)
+    })
 }
 
 /// The version found, or one line that says what is missing.
