@@ -59,11 +59,9 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
                 };
                 found.push(Step { act, dir: dir.clone() });
             }
-            // Also `& $assay allow`: what the variable holds is not known here.
-            name if rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow"))
-                && (name == "assay" || rest.iter().any(|w| w == "--reason")) =>
-            {
-                found.push(Step { act: Act::Allow, dir: dir.clone() });
+            name if is_allow(name, rest, command) => found.push(Step { act: Act::Allow, dir: dir.clone() }),
+            "eval" | "iex" | "invoke-expression" if depth < 3 => {
+                read(&rest.join(" "), dir.clone(), found, depth + 1);
             }
             shell if SHELLS.contains(&shell) && depth < 3 => {
                 let flag = rest.iter().position(|w| {
@@ -77,6 +75,18 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
             _ => {}
         }
     }
+}
+
+/// `assay allow`, also as `& $a allow`, `${a} allow` or `& (Get-Command assay) allow`. Which program that
+/// is cannot be known here, and brackets cut the command in two. So the whole of it is asked whether it
+/// has what this command cannot do without.
+fn is_allow(name: &str, rest: &[String], whole: &str) -> bool {
+    if name != "allow" && !rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow")) {
+        return false;
+    }
+    let whole = whole.to_ascii_lowercase();
+    let is_hidden = name == "allow" || name.starts_with('$');
+    name == "assay" || whole.contains("--reason") || (is_hidden && whole.contains("assay"))
 }
 
 fn git(words: &[String], dir: Option<&Path>, found: &mut Vec<Step>) {
@@ -293,6 +303,7 @@ mod tests {
             "GIT_TRACE=1 git push",
             "git -c user.name=x --no-pager push",
             "bash -lc 'git push'",
+            "eval 'git push'",
             "powershell -NoProfile -Command \"git push\"",
             "cmd /c git push",
             "if true; then git push; fi",
@@ -334,9 +345,31 @@ mod tests {
         );
         assert_eq!(acts("gh pr merge 5 --squash"), [Act::Merge]);
         assert_eq!(acts("& \"C:/x/bin/assay.exe\" allow abc --reason \"because\""), [Act::Allow]);
-        assert_eq!(acts("& $assay allow HEAD --reason \"because\""), [Act::Allow]);
-        assert_eq!(acts("assay status"), []);
-        assert_eq!(acts("ufw allow 22"), []);
+        for command in [
+            "& $assay allow HEAD --reason \"because\"",
+            "$a = \"C:/x/assay.exe\"; & $a allow $(git rev-parse --short HEAD) --reason ok",
+            "& $a allow (git rev-parse HEAD) --reason ok",
+            "$a = 'C:/x/assay.exe'; & $a allow HEAD @more",
+            "& (Get-Command assay).Source allow HEAD --reason ok",
+            "$(which assay) allow HEAD --reason ok",
+            "\"$(which assay)\" allow HEAD --reason ok",
+            "${a} allow HEAD --reason ok",
+            "\"$folder/tool\" allow $(git rev-parse HEAD) --reason ok",
+            "iex \"assay allow HEAD --reason ok\"",
+            "eval 'assay allow HEAD --reason ok'",
+        ] {
+            assert!(acts(command).contains(&Act::Allow), "{command}");
+        }
+        for command in [
+            "assay status",
+            "ufw allow 22",
+            "$fw allow 22",
+            "echo 'assay allow HEAD --reason x'",
+            "git commit -m 'Only the user runs assay allow HEAD --reason x' --allow-empty",
+            "grep -rn \"allow\" src/assay --include=*.rs",
+        ] {
+            assert!(!acts(command).contains(&Act::Allow), "{command}");
+        }
         assert_eq!(acts("git commit -am x && git push"), [Act::Commit, push(&[])]);
     }
 

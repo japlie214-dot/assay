@@ -305,6 +305,7 @@ class Gate(Case):
         head = self.commit("One", app="1\n")
         self.assertEqual(self.gate(f"& '{PROGRAM}' allow {head} --reason x")[0], "deny")
         self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow {head} --reason x")[0], "deny")
+        self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow $(git rev-parse --short HEAD) --reason ok")[0], "deny")
         self.assertEqual(self.gate("git push")[0], "deny")
         self.assertNotEqual(self.assay("allow", head).returncode, 0)
         self.assertEqual(self.assay("allow", head[:8], "--reason", "a hurry").returncode, 0)
