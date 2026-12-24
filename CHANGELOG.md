@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3
+- A hook that is too slow now ends by itself, before Claude Code ends it, and leaves a line in `errors.log`. Before, a memb or git that hung was cut off without a trace, and a push went through without a word that nobody had checked it.
+- `/assay` says whether Assay is switched on, and which project it is.
+- Several agents that commit at the same time: on a busy machine it could be said that no audit took place, while the audit was only late to start.
+- When the auditor gives no readable verdict, or passes a change without using the software, it is asked once more before Assay says that there is no result.
+- `Dispute F1 (round 2): ...` and `Dispute F1 and F2: ...` count as disputes. Before, they were passed over, and the agent and the auditor went on for five rounds before the user was asked.
+- Only the user can let a commit through, also when an agent calls Assay through a variable.
+- A push whose audit failed stays closed also when memb is slow to answer. Before, a slow memb opened it.
+- Credentials are also hidden in the lines of code and the quotes of a finding, in what the auditor says about old findings, and in the subject of a commit, before anything is saved.
+- A commit that was published without a pass is called that, and no longer reads like one that passed.
+- An interface identity is no longer given to a chat while memb is switched off. When memb is only slow, a chat gets the identity that was read last, instead of none.
+- Only the push that waited is woken: not by a result that was read by hand, and not by a pass on another branch.
+- Commands in messages have the full path, so that they can be copied.
+- The auditor's case file marks where each quoted text ends; its order of work and the run card no longer contradict each other. It looks for the old name of something renamed in every language.
+
 ## 0.1.2
 - `assay doctor | head -3` no longer ends in a crash message.
 
