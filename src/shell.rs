@@ -166,16 +166,46 @@ fn bare(word: &String) -> String {
     program(std::slice::from_ref(word)).map(|(name, _)| name).unwrap_or_default()
 }
 
-/// The command that begins at `from` within a text in quotes, up to its closing bracket or backtick.
-fn substitution(chars: &[char], from: usize, close: char) -> String {
+/// Where the command ends that begins at `at` after `$(`. It has quotes of its own, and a bracket in them
+/// ends nothing; a text in it may hold the next command.
+fn end_of_brackets(chars: &[char], mut at: usize, is_powershell: bool) -> usize {
+    let escape = if is_powershell { '`' } else { '\\' };
     let mut open = 1;
-    chars[from..]
-        .iter()
-        .take_while(|c| {
-            open += i32::from(close == ')' && **c == '(') - i32::from(**c == close);
-            open > 0
-        })
-        .collect()
+    let mut quote = None;
+    while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1);
+        match quote {
+            Some('\'') if c != '\'' => {}
+            _ if c == escape => at += 1,
+            Some(q) if c == q => quote = None,
+            Some(_) if c == '$' && next == Some(&'(') => at = end_of_brackets(chars, at + 2, is_powershell),
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '(' => open += 1,
+            None if c == ')' => {
+                open -= 1;
+                if open == 0 {
+                    return at;
+                }
+            }
+            None => {}
+        }
+        at += 1;
+    }
+    chars.len()
+}
+
+/// Where the command ends that begins at `at` after a backtick of Bash.
+fn end_of_backticks(chars: &[char], mut at: usize) -> usize {
+    while let Some(&c) = chars.get(at) {
+        match c {
+            '\\' => at += 1,
+            '`' => return at,
+            _ => {}
+        }
+        at += 1;
+    }
+    chars.len()
 }
 
 /// The program's bare name in small letters, and the words after it.
@@ -246,11 +276,14 @@ fn segments(command: &str, is_powershell: bool) -> Vec<Segment> {
                 word.push(next.unwrap_or_default());
                 i += 1;
             } else if q == '"' && ((c == '$' && next == Some('(')) || (c == '`' && !is_powershell)) {
-                let (from, close) = if c == '$' { (i + 2, ')') } else { (i + 1, '`') };
-                let text = substitution(&chars, from, close);
-                let end = (from + text.chars().count()).min(chars.len() - 1);
-                word.extend(&chars[i..=end]);
-                inner.push(text);
+                let (from, end) = if c == '$' {
+                    (i + 2, end_of_brackets(&chars, i + 2, is_powershell))
+                } else {
+                    (i + 1, end_of_backticks(&chars, i + 1))
+                };
+                let end = end.min(chars.len());
+                inner.push(chars[from.min(end)..end].iter().collect());
+                word.extend(&chars[i..(end + 1).min(chars.len())]);
                 i = end;
             } else {
                 word.push(c);
@@ -427,6 +460,11 @@ mod tests {
             "echo \"`date`\"; git push",
             "echo \"done: `git push`\"",
             "echo \"$(date \"+%H\")\"; git push",
+            "echo \"$(echo \")\")\"; git push",
+            "echo \"$(echo \"(\")\"; git push",
+            "echo \"$(echo ')')\" && git push",
+            "echo \"$(echo \"$(echo ')')\")\"; git push",
+            "echo \"$(echo \"a) $(git push)\")\"",
             "powershell -NoProfile -Command \"git push\"",
             "cmd /c git push",
             "if true; then git push; fi",

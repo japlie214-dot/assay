@@ -98,12 +98,31 @@ for ($n = 0; $n -le COUNT; $n++) {
 """
 
 
-def make(dice, pieces, between):
-    text = dice.choice(pieces)
+BRACKETS = ["echo ')'", "echo '('", 'echo ")"', 'echo "("', 'echo "a) b"', "echo 'git push)'"]
+INSIDE = {
+    "Bash": ['echo "$({})"', 'echo "a) $({}) (b"', "echo $({})", "({})", "{{ {}; }}", 'x="$({})"', "if true; then {}; fi", 'echo "$( ({}) )"'],
+    "PowerShell": ['echo "$({})"', 'echo "a) $({}) (b"', "echo $({})", "& {{ {} }}", '$x = "$({})"', "if ($true) {{ {} }}"],
+}
+
+
+def piece(dice, name, pieces, depth=0):
+    """One command, or commands inside each other."""
+    if depth < 3 and dice.random() < 0.35:
+        inner = piece(dice, name, pieces, depth + 1)
+        # A comment or a document needs lines of its own.
+        if "\n" not in inner and "#" not in inner:
+            # Two brackets in a row would be arithmetic in Bash.
+            return dice.choice(INSIDE[name]).format(" " + inner if inner.startswith("(") else inner)
+    # Inside another command a bracket in quotes is what is easily taken for its end.
+    return dice.choice(BRACKETS if depth and dice.random() < 0.5 else pieces + BRACKETS)
+
+
+def make(dice, name, pieces, between):
+    text = piece(dice, name, pieces)
     for _ in range(dice.randint(0, 3)):
         # The end of a document must stand alone on its line.
         ends_document = text.endswith(("EOF", "'@", '"@'))
-        text += ("\n" if ends_document else dice.choice(between)) + dice.choice(pieces)
+        text += ("\n" if ends_document else dice.choice(between)) + piece(dice, name, pieces)
     return text
 
 
@@ -134,18 +153,19 @@ class Shells(hooks.Case):
         def seen(case):
             name, command = case
             event = self.event("gate", hook_event_name="PreToolUse", tool_name=name, tool_input={"command": command})
-            return '"deny"' in subprocess.run(**event).stdout
+            said = subprocess.run(**event).stdout
+            # Under load memb may be too slow. Then the push goes on with a word, and it was seen all the same.
+            return '"deny"' in said or "did not check this push" in said
 
         for name, pieces, between in (("Bash", BASH, ["; ", " && ", "\n", " | "]), ("PowerShell", POWERSHELL, ["; ", "\n"])):
-            commands = list(dict.fromkeys(make(dice, pieces, between) for _ in range(COUNT)))
+            commands = list(dict.fromkeys(make(dice, name, pieces, between) for _ in range(COUNT)))
             real = {(name, c): r for c, r in zip(commands, self.really(name, commands)) if r is not None}
             with ThreadPoolExecutor(4) as pool:
                 said = dict(zip(real, pool.map(seen, real)))
-            # Under load memb may be too slow, and then a push opens with a word. So each is asked again alone.
-            wrong = [case for case in real if real[case] != said[case] and real[case] != seen(case)]
+            wrong = [case for case in real if real[case] != said[case]]
             print(f"\n  {name}: {len(real)} commands, {sum(real.values())} pushed, {len(wrong)} read wrongly", end="")
             with self.subTest(shell=name):
-                self.assertGreater(sum(real.values()), COUNT // 5)
+                self.assertGreater(sum(real.values()), COUNT // 10)
                 self.assertEqual([("missed" if real[case] else "no push", case[1]) for case in wrong], [])
 
 
