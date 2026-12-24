@@ -77,16 +77,15 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
     }
 }
 
-/// `assay allow`, also as `& $a allow`, `${a} allow` or `& (Get-Command assay) allow`. Which program that
-/// is cannot be known here, and brackets cut the command in two. So the whole of it is asked whether it
-/// has what this command cannot do without.
+/// `assay allow`, also as `& $a allow`, `${a} allow` or `& (Get-Command assay) allow`. Where the program is
+/// hidden like that, the word alone is enough: whatever else would give it away can be hidden as well.
+/// A command that hides this word too, or a script file, is not seen.
 fn is_allow(name: &str, rest: &[String], whole: &str) -> bool {
-    if name != "allow" && !rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow")) {
-        return false;
+    if name == "allow" {
+        return true; // what stands before it was in brackets
     }
-    let whole = whole.to_ascii_lowercase();
-    let is_hidden = name == "allow" || name.starts_with('$');
-    name == "assay" || whole.contains("--reason") || (is_hidden && whole.contains("assay"))
+    rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow"))
+        && (name == "assay" || name.starts_with('$') || whole.to_ascii_lowercase().contains("--reason"))
 }
 
 fn git(words: &[String], dir: Option<&Path>, found: &mut Vec<Step>) {
@@ -349,7 +348,10 @@ mod tests {
             "& $assay allow HEAD --reason \"because\"",
             "$a = \"C:/x/assay.exe\"; & $a allow $(git rev-parse --short HEAD) --reason ok",
             "& $a allow (git rev-parse HEAD) --reason ok",
-            "$a = 'C:/x/assay.exe'; & $a allow HEAD @more",
+            "& $a allow HEAD @more",
+            "$a = \"C:/tools/ax.exe\"; & $a allow $(git rev-parse --short HEAD) (\"--rea\"+\"son\") ok",
+            "& $a allow HEAD --rea`son ok",
+            "& $a allow HEAD (-join [char[]](45,45,114)) ok",
             "& (Get-Command assay).Source allow HEAD --reason ok",
             "$(which assay) allow HEAD --reason ok",
             "\"$(which assay)\" allow HEAD --reason ok",
@@ -363,7 +365,7 @@ mod tests {
         for command in [
             "assay status",
             "ufw allow 22",
-            "$fw allow 22",
+            "direnv allow",
             "echo 'assay allow HEAD --reason x'",
             "git commit -m 'Only the user runs assay allow HEAD --reason x' --allow-empty",
             "grep -rn \"allow\" src/assay --include=*.rs",

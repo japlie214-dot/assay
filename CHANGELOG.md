@@ -6,7 +6,7 @@
 - Several agents that commit at the same time: on a busy machine it could be said that no audit took place, while the audit was only late to start.
 - When the auditor gives no readable verdict, or passes a change without using the software, it is asked once more before Assay says that there is no result.
 - `Dispute F1 (round 2): ...` and `Dispute F1 and F2: ...` count as disputes. Before, they were passed over, and the agent and the auditor went on for five rounds before the user was asked.
-- Only the user can let a commit through, also when an agent calls Assay through a variable.
+- An agent that wants to let a commit through itself is also refused when it starts Assay through a variable, brackets or `iex`.
 - A push whose audit failed stays closed also when memb is slow to answer. Before, a slow memb opened it.
 - Credentials are also hidden in the lines of code and the quotes of a finding, in what the auditor says about old findings, and in the subject of a commit, before anything is saved.
 - A commit that was published without a pass is called that, and no longer reads like one that passed.
