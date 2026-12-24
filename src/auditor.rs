@@ -31,6 +31,8 @@ pub enum Trouble {
     Broken(String),
     /// It ran and did not finish.
     NoResult(String),
+    /// It came to an end and gave no verdict that can be read. That is rare, and a matter of chance.
+    NoVerdict(String),
 }
 
 #[derive(Default)]
@@ -217,7 +219,7 @@ pub fn run(job: &Job) -> Report {
         let said = complaint.and_then(|t| t.join().ok()).unwrap_or_default();
         report.trouble = Some(match reader.failure {
             Some(trouble) => trouble,
-            None if reader.started => Trouble::NoResult("the auditor stopped without a verdict".into()),
+            None if reader.started => Trouble::NoVerdict("the auditor stopped without a verdict".into()),
             None => Trouble::Broken(format!("Claude Code gave no answer. {}", files::cut(&said, 300))),
         });
     }
@@ -328,14 +330,14 @@ impl Reader {
                         Trouble::NoResult("the auditor reached the most one audit may cost".into())
                     }
                     "error_max_structured_output_retries" => {
-                        Trouble::NoResult("the auditor gave no verdict in the right form".into())
+                        Trouble::NoVerdict("the auditor gave no verdict in the right form".into())
                     }
                     // The service refused: sign-in, usage limit, network.
                     _ if event["is_error"] == true => Trouble::Broken(format!(
                         "Claude Code reported: {}",
                         files::cut(if said.is_empty() { kind } else { said }, 300)
                     )),
-                    _ => Trouble::NoResult("the auditor ended without a verdict".into()),
+                    _ => Trouble::NoVerdict("the auditor ended without a verdict".into()),
                 });
             }
             _ => {}

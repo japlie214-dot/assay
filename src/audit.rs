@@ -173,6 +173,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     } else {
         depth::needed(&changed, &case::diff(&repo, base, commit)?)
     };
+    let browser = known.card.as_ref().is_some_and(|c| c.browser) && depth == Depth::Journey;
     let open: Vec<Finding> = range.chain.iter().flat_map(|c| &c.findings).map(|t| t.finding.clone()).collect();
     let used = range.chain.as_ref().map(|c| c.used.clone()).unwrap_or_default();
     let since = state.cleared.iter().find(|c| c.commit == base).map_or(0, |_| commit_time(&repo, base));
@@ -205,7 +206,6 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
 
     let facts =
         Facts { open: &open, used: &used, identity: &known.text(), changed: before.map(|_| since_before.as_slice()) };
-    let browser = known.card.as_ref().is_some_and(|c| c.browser) && depth == Depth::Journey;
     let mut all = Report::default();
     let mut message = format!(
         "Audit commit {}. Its copy is the folder you are in already. Read ../case.md first ({}), then work through your order and give your verdict.",
@@ -225,19 +225,25 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         let raw = report.verdict.clone();
         let trouble = merge(&mut all, report);
         room.keep("transcript.jsonl", &all.transcript, masker);
-        if let Some(trouble) = trouble {
-            return Err(match trouble {
-                Trouble::Broken(why) => Stop::Broken(why),
-                Trouble::NoResult(why) => Stop::NoResult(why),
-            });
+        match trouble {
+            // The same again, once. Nobody has to come and start it by hand for that.
+            Some(Trouble::NoVerdict(_)) if attempt == 0 => continue,
+            Some(Trouble::Broken(why)) => return Err(Stop::Broken(why)),
+            Some(Trouble::NoResult(why) | Trouble::NoVerdict(why)) => return Err(Stop::NoResult(why)),
+            None => {}
         }
         let Some(raw) = raw else { return Err(Stop::NoResult("the auditor ended without a verdict".into())) };
         room.keep("verdict.json", &serde_json::to_string_pretty(&raw).unwrap_or_default(), masker);
         let wrong = match serde_json::from_value::<Verdict>(raw.clone()) {
             Ok(verdict) => match verdict::decide(verdict, &facts) {
                 Ok(good) => {
+                    let missing = good.pass.then(|| verdict::missing_work(depth, &all.ran, all.used_browser)).flatten();
                     decision = Some(good);
-                    break;
+                    match missing {
+                        // It may still do that. After the second time this is said below.
+                        Some(why) if attempt == 0 => vec![why],
+                        _ => break,
+                    }
                 }
                 Err(wrong) => wrong,
             },
@@ -276,6 +282,12 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         // Words of the auditor may quote what a program printed.
         f.summary = files::cut(&masker.mask(&f.summary)?, 400);
         f.seen = files::cut(&masker.mask(&f.seen)?, 1500);
+        // The line of a key that somebody wrote into the code is the key.
+        f.quote = masker.mask(&f.quote)?;
+        f.code = masker.mask(&f.code)?;
+    }
+    for ruling in &mut decision.rulings {
+        ruling.note = masker.mask(&ruling.note)?;
     }
     decision.summary = masker.mask(&decision.summary)?;
     decision.not_checked = masker.mask(&decision.not_checked)?;
@@ -285,6 +297,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         project,
         &repo,
         commit,
+        &masker.mask(&repo.subject(commit))?,
         base,
         range.round,
         depth,

@@ -33,6 +33,7 @@ impl Record {
         project: &Project,
         repo: &Repo,
         commit: &str,
+        subject: &str,
         base: &str,
         round: u32,
         depth: Depth,
@@ -44,7 +45,6 @@ impl Record {
     ) -> Self {
         let result = if decision.pass { "pass" } else { "fail" };
         let tree = repo.git(&["rev-parse", &format!("{commit}^{{tree}}")]).unwrap_or_default();
-        let subject = repo.subject(commit);
         let mut desc = decision.summary.trim().to_owned();
         for f in decision.still_open.iter().chain(&decision.fresh) {
             desc += &format!("\n- {} {:?} {}: {}", f.id, f.severity, f.category.name(), f.summary);

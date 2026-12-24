@@ -23,7 +23,7 @@ impl Depth {
     pub fn task(self) -> &'static str {
         match self {
             Self::Read => {
-                "Read the diff and check what it says against the code and the Voice. Running things is up to you."
+                "Read the diff and check what it says against the code and the Voice. If a test reads one of the changed files, run that test; otherwise running things is up to you."
             }
             Self::Test => {
                 "Read, then run the tests that cover the change and the wider ones, and try at least one wrong input yourself."
@@ -281,13 +281,16 @@ pub fn effort(command: &str) -> Effort {
                 "ctest",
                 "node --test",
                 "tox",
-                "test_",
-                "tests/",
-                "tests\\",
             ];
+            // Runners that take the place of the tests as their argument.
+            let runners = ["invoke-pester", "mocha", "bats", "phpunit", "rspec", "nose2", "ava"];
+            let script = started(&name, &words);
             if builds.iter().any(|b| all.contains(b)) {
                 Effort::Looked
-            } else if tests.iter().any(|t| all.contains(t)) {
+            } else if runners.contains(&name.to_lowercase().as_str())
+                || tests.iter().any(|t| all.contains(t))
+                || TEST_PLACES.iter().any(|p| script.contains(p))
+            {
                 Effort::Tested
             } else {
                 Effort::Used
@@ -296,6 +299,57 @@ pub fn effort(command: &str) -> Effort {
         .max()
         .unwrap_or(Effort::Looked)
 }
+
+/// The file or module that is started, without what is given to it: `python app.py check
+/// tests/a.json` uses the software, though a test file is part of it.
+fn started(name: &str, words: &[String]) -> String {
+    const RUN_A_FILE: [&str; 23] = [
+        "python",
+        "py",
+        "node",
+        "npx",
+        "tsx",
+        "bun",
+        "deno",
+        "ruby",
+        "perl",
+        "php",
+        "bash",
+        "sh",
+        "pwsh",
+        "powershell",
+        "cmd",
+        "uv",
+        "poetry",
+        "pdm",
+        "pipenv",
+        "hatch",
+        "yarn",
+        "pnpm",
+        "bundle",
+    ];
+    const ENDINGS: [&str; 12] =
+        [".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".rb", ".pl", ".php", ".sh", ".ps1", ".exe"];
+    let plain = name.trim_end_matches(".exe").trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !RUN_A_FILE.contains(&plain) {
+        return name.to_lowercase();
+    }
+    let mut before = "";
+    for word in words {
+        let last = std::mem::replace(&mut before, word);
+        // Loaded first, and not what is started.
+        if ["--require", "-r", "--import", "--loader"].contains(&last) {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if last == "-m" || ENDINGS.iter().any(|e| lower.ends_with(e)) || TEST_PLACES.iter().any(|p| lower.contains(p)) {
+            return lower;
+        }
+    }
+    String::new()
+}
+
+const TEST_PLACES: [&str; 3] = ["test_", "tests/", "tests\\"];
 
 #[cfg(test)]
 mod tests {
@@ -353,6 +407,18 @@ mod tests {
             "npm test",
             "git status; python -m unittest",
             "python tests/test_a.py",
+            "python -X utf8 -m pytest tests/test_a.py",
+            "uv run --python 3.12 pytest",
+            "bash -c \"pytest -q\"",
+            "python -m coverage run -m pytest",
+            "pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run.ps1",
+            "node --require ./setup.js tests/a.js",
+            "poetry run python tests/test_a.py",
+            "python3.12 tests/test_a.py",
+            "Invoke-Pester .\\tests\\",
+            "bats tests/cli.bats",
+            "pnpm exec mocha tests/",
+            "python -m tests.test_a",
         ] {
             assert_eq!(effort(c), Effort::Tested, "{c}");
         }
@@ -361,6 +427,11 @@ mod tests {
             "./target/debug/assay.exe status",
             "python -c 'import cart; print(cart)'",
             "& .\\tool.exe --help",
+            "python app.py check tests/fixture.json",
+            "./tool.exe import test_data.csv",
+            "python -m tally import tests/old.json",
+            "cargo run -- tests/a.txt",
+            "java -jar app.jar",
         ] {
             assert_eq!(effort(c), Effort::Used, "{c}");
         }

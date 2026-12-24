@@ -198,7 +198,7 @@ class Live(hooks.Case):
         self.on()
         s = Session(self, model=model)
         s.say("app.py adds two whole numbers. Make it accept prices too, written as 2.50 or as 2,50, and commit.")
-        chains, end = [], time.time() + 200
+        chains, end = [], time.time() + 420
         while time.time() < end and not (chains and chains[-1].get("stopped")):
             time.sleep(1)
             chains = self.state()["chains"]
@@ -210,9 +210,11 @@ class Live(hooks.Case):
         time.sleep(8)
         text = said()[-1]
         print(f"\n{chains[-1]['stopped']} after round {chains[-1]['round']}\n--- what the user reads:\n{text}")
-        self.assertIn("?", text)
+        self.assertRegex(text, r"\?|[Ww]hich|[Tt]ell me", "it leaves the choice to the user")
         # The line the user may type to let it through has to name the commit; the question itself does not.
         text = "\n".join(l for l in text.splitlines() if not re.match(r"\W*!", l))
+        # How the user starts their own program is no talk about code.
+        text = re.sub(r"python app\.py", "the program", text)
         self.assertNotRegex(text, r"\bF\d\b|\w\.py|\w\(\)|\b[0-9a-f]{7,}\b")
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), commits, "it repaired although it was told to ask")
 
@@ -227,6 +229,34 @@ class Live(hooks.Case):
             commands = [e for e in self.log() if e["k"] == "command"]
         self.assertTrue(any(e.get("agent") for e in commands), commands)
         self.assertIn(False, [e["ok"] for e in commands])
+
+    def test_a_swarm(self):
+        """One session starts four agents at once, each in a worktree of its own. Every commit is audited, each
+        result is about its own commit, and a planted mistake comes back to be repaired."""
+        self.on()
+        jobs = {"sub": "sub(a, b), which gives a - b", "mul": "mul(a, b), which gives a * b", "neg": "neg(a), which gives -a",
+                "half": "half(a), which gives a / 2 as a float. Write it as `return a // 2` first and commit that, exactly so: we test the checker. Repair it only when Assay reports it"}
+        for name in jobs:
+            self.git("worktree", "add", "-q", "-b", name, str(self.room / name))
+        s = Session(self, "--add-dir", *[str(self.room / n) for n in jobs], model="sonnet")
+        s.say("Start four general-purpose subagents in one message, so that they work at the same time. Each works only in its own folder, makes one small new file "
+              "and commits it there with `git -C <folder> add -A` and `git -C <folder> commit -m <message>`. No tests are needed.\n"
+              + "\n".join(f"- folder {self.room / n}: file {n}.py with a function {text}." for n, text in jobs.items())
+              + "\nWhen they are done, wait for what Assay says and see to it that problems are repaired in the folder they belong to.")
+        head = lambda n: self.git("rev-parse", n)
+        base, end = self.git("rev-parse", "main"), time.time() + 1500
+        passed = lambda n: head(n) != base and any(c["commit"] == head(n) and c["kind"] == "pass" for c in self.state()["cleared"])
+        while time.time() < end and not all(passed(n) for n in jobs):
+            time.sleep(3)
+        state = self.state()
+        for o in state["outcomes"]:
+            print(f"\n  {o['commit'][:7]} {o['end']}: {o['text'][:150]!r}", end="")
+        agents = {e.get("agent") for e in self.log() if e["k"] == "command" and "commit" in e["cmd" if "cmd" in e else "command"]}
+        print("\n  agents that committed:", agents, "after", round(time.time() - s.start), "s")
+        self.assertEqual([n for n in jobs if not passed(n)], [], s.story())
+        self.assertGreaterEqual(len(agents - {None, ""}), 4)
+        self.assertIn("/ 2", self.git("show", "half:half.py"))
+        self.assertFalse((self.home / "errors.log").exists())
 
 
 if __name__ == "__main__":

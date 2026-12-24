@@ -58,7 +58,7 @@ for i, command in enumerate(step.get("ran", ["python app.py"])):
     say({"type": "assistant", "message": {"usage": {"input_tokens": 5}, "content": [{"type": "tool_use", "id": f"t{i}", "name": "PowerShell", "input": {"command": command}}]}})
     say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "is_error": False}]}})
 if "error" in step:
-    say({"type": "result", "subtype": "success", "is_error": True, "result": step["error"]})
+    say({"type": "result", "subtype": step.get("subtype", "success"), "is_error": True, "result": step["error"]})
 else:
     base = {"result": "pass", "summary": "Fine.", "findings": [], "rulings": [], "checked": [], "not_checked": ""}
     say({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.01, "num_turns": 3, "structured_output": {**base, **step.get("verdict", {})}})
@@ -179,6 +179,36 @@ std::process::exit(s.code().unwrap_or(1))}''')
     return exe
 
 
+def slow_memb_exe():
+    """A memb that says its version and then never answers; with SLOW_MEMB=all not even that."""
+    exe = Path(tempfile.gettempdir()) / "assay-stand-in" / "slow-memb.exe"
+    if not exe.exists():
+        exe.parent.mkdir(exist_ok=True)
+        source = exe.with_name("slow.rs")
+        source.write_text('''fn main(){let all=std::env::var("SLOW_MEMB").is_ok_and(|v|v=="all");
+if !all&&std::env::args().nth(1).as_deref()==Some("--version"){println!("memb 0.64.0");return}
+std::thread::sleep(std::time::Duration::from_secs(40))}''')
+        subprocess.run(["rustc", "-o", str(exe), str(source)], check=True, capture_output=True)
+    return exe
+
+
+def limits():
+    """What Claude Code allows each hook, in seconds: after that it ends the hook and drops its answer."""
+    found = {}
+    for groups in json.loads((ROOT / "plugin" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"].values():
+        for hook in (h for g in groups for h in g["hooks"]):
+            found[hook["args"][1]] = hook["timeout"]
+    return found
+
+
+def until(happened, longest=120):
+    end = time.time() + longest
+    while not happened():
+        if time.time() > end:
+            raise AssertionError("it did not happen")
+        time.sleep(0.2)
+
+
 class Recorder(Case):
     def test_everything_is_written_down(self):  # R1
         self.on()
@@ -274,6 +304,7 @@ class Gate(Case):
         self.on()
         head = self.commit("One", app="1\n")
         self.assertEqual(self.gate(f"& '{PROGRAM}' allow {head} --reason x")[0], "deny")
+        self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow {head} --reason x")[0], "deny")
         self.assertEqual(self.gate("git push")[0], "deny")
         self.assertNotEqual(self.assay("allow", head).returncode, 0)
         self.assertEqual(self.assay("allow", head[:8], "--reason", "a hurry").returncode, 0)
@@ -293,6 +324,64 @@ class Gate(Case):
         kind, text = self.gate("git push")
         self.assertEqual((kind, "No audit took place" in text), ("open", True))
 
+    def test_too_slow(self):  # G5: Claude Code ends a hook that is late and says nothing about the push
+        self.on()
+        self.commit("One", app="1\n")
+        soul = self.room / "soul.md"
+        soul.write_text("It is quiet.", encoding="utf-8")
+        self.assertEqual(self.assay("identity", "set", "soul", str(soul)).returncode, 0)
+        self.commit("Two", app="2\n")
+        self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
+        self.assertEqual(self.assay("audit").returncode, 1)
+        self.commit("Three", app="3\n")
+        (self.home / "config.toml").write_text(f"memb = '{slow_memb_exe()}'\n")
+        log = self.home / "errors.log"
+        file = self.home / "projects" / "demo" / "state.json"
+        for slow in ("all", "answers"):
+            env = {"SLOW_MEMB": slow}
+            state = json.loads(file.read_text(encoding="utf-8"))
+            for outcome in state["outcomes"]:
+                outcome["delivered"] = False
+            file.write_text(json.dumps(state), encoding="utf-8")
+            for name, ask in (("gate", lambda: self.gate("git push", env)), ("session", lambda: self.session(env=env)),
+                              ("identity-1", lambda: self.session("identity-1", env=env)), ("identity-2", lambda: self.session("identity-2", env=env))):
+                with self.subTest(hook=name, slow=slow):
+                    log.unlink(missing_ok=True)
+                    start = time.perf_counter()
+                    said = ask()
+                    took = time.perf_counter() - start
+                    print(f"\n  {name}, memb {slow}: {took:.1f} s of {limits()[name]}", end="")
+                    self.assertLess(took, limits()[name] - 1)
+                    self.assertIn(name if name != "session" else "memb", log.read_text(encoding="utf-8"))
+                    if name == "gate":
+                        self.assertEqual((said[0], "No audit took place" in said[1]), ("open", True))
+                    elif name == "session":
+                        # A result from before still arrives, and so does how to write a commit message.
+                        self.assertIn("Commit messages:", said[0])
+                        self.assertIn("It adds wrongly", said[0])
+                    elif name == "identity-1":
+                        self.assertIn("It is quiet", said[0], "the text that was read last")
+
+    def test_a_locked_state(self):
+        """Another process sits on the state: also then nothing hangs, and it is written down."""
+        self.on()
+        self.commit("One", app="1\n")
+        holder = subprocess.Popen(["powershell", "-NoProfile", "-Command",
+                                   f"$f=[IO.File]::Open('{self.home / 'projects' / 'demo' / 'state.lock'}','OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,[long]::MaxValue); 'held'; Start-Sleep 60"],
+                                  stdout=subprocess.PIPE, encoding="utf-8")
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            start = time.perf_counter()
+            kind, text = self.gate("git push")
+            self.assertLess(time.perf_counter() - start, limits()["gate"] - 1)
+            self.assertEqual((kind, "No audit took place" in text), ("open", True))
+            self.assertIn("gate: ", (self.home / "errors.log").read_text(encoding="utf-8"))
+        finally:
+            holder.kill()
+            holder.stdout.close()
+            holder.wait()
+        self.assertEqual(self.gate("git push")[0], "deny")
+
     def test_commit_and_push_at_once(self):
         self.on()
         self.assertIn("Commit first", self.gate("git add -A && git commit -m x && git push")[1])
@@ -307,6 +396,7 @@ class Gate(Case):
         self.assertIsNone(self.gate("git push"))
         self.assertEqual(self.tool("git fetch").returncode, 0)
         self.assertEqual(self.state()["outcomes"], [])
+        self.assertIn("without a pass", self.assay("status").stdout)
 
 
 class Audit(Case):
@@ -354,13 +444,18 @@ class Audit(Case):
             self.assertIn(flag, call["args"])
 
     def test_a_pass_without_work_is_no_result(self):  # A5
-        self.stand_in({"ran": ["git diff"]})
+        lazy = {"ran": ["git diff"]}
+        self.stand_in(lazy, lazy, lazy, {})
         self.on()
         self.commit("One", app="1\n")
         done = self.assay("audit")
-        self.assertEqual(done.returncode, 3)
+        self.assertEqual((done.returncode, len(self.calls())), (3, 2))
         self.assertIn("without", done.stdout)
         self.assertEqual(self.gate("git push")[0], "deny")
+        # The first time it is sent back to do the rest.
+        self.commit("Two", app="2\n")
+        self.assertEqual((self.assay("audit").returncode, len(self.calls())), (0, 4))
+        self.assertIn("without", self.calls()[3]["args"][1])
 
     def test_a_contradiction_is_sent_back_once(self):
         self.stand_in({"verdict": {"result": "fail"}}, {})
@@ -368,6 +463,18 @@ class Audit(Case):
         self.commit("One", app="1\n")
         self.assertEqual(self.assay("audit").returncode, 0)
         self.assertIn("a fail needs at least one", self.calls()[1]["args"][1])
+
+    def test_no_verdict_at_all_is_tried_once_more(self):
+        nothing = {"error": "", "subtype": "error_max_structured_output_retries"}
+        self.stand_in(nothing, {"verdict": {"result": "fail", "findings": [finding()]}}, nothing, nothing, {})
+        self.on()
+        self.commit("One", app="1\n")
+        done = self.assay("audit")
+        self.assertEqual((done.returncode, "It adds wrongly" in done.stdout, len(self.calls())), (1, True, 2))
+        self.commit("Two", app="2\n")
+        done = self.assay("audit")
+        self.assertEqual((done.returncode, len(self.calls())), (3, 4), "twice nothing is no result, and never a pass")
+        self.assertEqual(self.gate("git push")[0], "deny")
 
     def test_a_refused_sign_in_opens_the_push(self):
         self.stand_in({"error": "Invalid API key"})
@@ -441,7 +548,7 @@ class Audit(Case):
         self.assertNotIn("Your repair", second.stderr)
         self.assertIn("did not agree with your dispute of F1", second.stderr)
         case = sorted((self.home / "audits").glob("*/case.md"))[1].read_text(encoding="utf-8")
-        self.assertIn("The agent disputes this:** the user asked for five", case)
+        self.assertIn("The agent disputes this:**\n<dispute>\nthe user asked for five\n</dispute>", case)
         self.assertIn("disagreement: F1", self.round(why, "print(5)\n").stderr)
 
     def test_a_dispute_is_accepted(self):  # A6, and the opposite for A7
@@ -485,7 +592,7 @@ class Audit(Case):
         self.assertEqual(self.gate("git push")[0], "deny")
 
     def test_quick_commits_are_one_audit(self):  # A8
-        self.stand_in({}, settle=3)
+        self.stand_in({}, settle=8)  # longer than three commits take on a busy machine
         self.on()
         waits = []
         for n in range(3):
@@ -519,13 +626,10 @@ class Audit(Case):
         p = subprocess.Popen(**call, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         p.stdin.write(text)
         p.stdin.close()
-        time.sleep(2)
+        until(lambda: self.state()["running"])
         subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
         p.wait()
-        for _ in range(60):
-            if self.state()["outcomes"]:
-                break
-            time.sleep(0.5)
+        until(lambda: self.state()["outcomes"])
         self.assertIn("It adds wrongly", self.session(source="resume")[0])
         self.assertNotIn("It adds wrongly", self.session()[0], "told once")
 
@@ -556,6 +660,134 @@ class Audit(Case):
         self.assertEqual(len(self.calls()), 2)
         self.assertIsNone(self.gate("git push origin side"))
         self.assertIsNone(self.gate("git push origin main"))
+
+
+class Saved(Case):
+    def test_what_is_saved_is_masked(self):
+        """Also what the auditor says about an old finding, and the subject of the commit."""
+        self.stand_in({"verdict": {"result": "fail", "findings": [finding(seen=f"it printed {KEY}", code=f"key = '{KEY}'", quote=f"never {KEY}", category="security", severity="P0")]}},
+                      {"verdict": {"rulings": [{"id": "F1", "state": "fixed", "note": f"{KEY} is no longer printed"}]}})
+        self.on()
+        self.commit("One", app=f"key = '{KEY}'\n")
+        said = self.assay("audit")
+        self.assertEqual(said.returncode, 1)
+        self.assertNotIn(KEY, said.stdout + json.dumps(self.state()))
+        self.commit(f"Take {KEY} out", app="2\n")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        saved = json.dumps(self.nodes("assay-verdict") + self.nodes("assay-finding"))
+        self.assertIn("is no longer printed", saved)
+        self.assertNotIn(KEY, saved)
+
+    def test_only_the_push_that_waited_is_woken(self):
+        """A pass on another branch, or a commit that was let through, is no news for this push."""
+        self.stand_in({})
+        self.on()
+        one = self.commit("One", app="1\n")
+        self.assertEqual(self.gate("git push")[0], "deny")
+        other = self.room / "other"
+        self.git("worktree", "add", "-q", "-b", "other", str(other), "HEAD~1")
+        (other / "b.py").write_text("1\n")
+        for words in (["add", "-A"], ["commit", "-qm", "Other"]):
+            subprocess.run(["git", *words], cwd=other, check=True, capture_output=True)
+        self.assertEqual(self.assay("audit", cwd=other).returncode, 0)
+        self.assertEqual(self.state()["push_waits"], [one])
+        # An amended commit takes the place of the one that waited.
+        (self.repo / "app.py").write_text("2\n")
+        self.git("commit", "-qa", "--amend", "-m", "One, repaired")
+        self.assertEqual(self.tool("git commit --amend").returncode, 2, "the push may go now")
+        self.assertEqual(self.state()["push_waits"], [])
+        two = self.commit("Two", app="3\n")
+        self.assertEqual(self.gate("git push")[0], "deny")
+        self.assertEqual(self.assay("allow", two, "--reason", "a hurry").returncode, 0)
+        self.assertEqual(self.state()["push_waits"], [])
+
+    def test_a_no_stays_a_no(self):
+        """Neither a slow memb nor a state that cannot be written opens a push that failed its audit."""
+        self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
+        self.on()
+        self.commit("One", app="1\n")
+        self.assertEqual(self.assay("audit").returncode, 1)
+        state = self.home / "projects" / "demo" / "state.json"
+        state.chmod(stat.S_IREAD)
+        kind, text = self.gate("git push")
+        state.chmod(stat.S_IWRITE)
+        self.assertEqual((kind, "It adds wrongly" in text), ("deny", True))
+        with (self.home / "config.toml").open("a") as f:
+            f.write(f"memb = '{slow_memb_exe()}'\n")
+        kind, text = self.gate("git push")
+        self.assertEqual((kind, "It adds wrongly" in text), ("deny", True))
+        self.assertIn("gate: memb does not answer", (self.home / "errors.log").read_text(encoding="utf-8"))
+
+    def test_a_result_read_by_hand_wakes_nobody_later(self):
+        self.stand_in({})
+        self.on()
+        self.commit("One", app="1\n")
+        self.assertEqual(self.gate("git push")[0], "deny")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        self.commit("Two", app="2\n")
+        self.assertEqual(self.tool("git commit").returncode, 0)
+
+
+class Swarm(Case):
+    """Several agents at once in one project, each in a worktree of its own, as subagents work."""
+    MANY = 6
+
+    def setUp(self):
+        super().setUp()
+        self.on()
+        self.trees = []
+        for n in range(self.MANY):
+            tree = self.room / f"tree{n}"
+            self.git("worktree", "add", "-q", "-b", f"agent{n}", str(tree))
+            self.trees.append(tree)
+
+    def at_once(self, calls):
+        """Starts them all before it waits for any."""
+        started = []
+        for call in calls:
+            p = subprocess.Popen(call["args"], cwd=call["cwd"], env=call["env"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+            p.stdin.write(call["input"])
+            p.stdin.close()
+            p.stdin = None
+            started.append(p)
+        return [(*p.communicate(), p.returncode) for p in started]
+
+    def done(self, n, name="tool", **more):
+        event = {"cwd": str(self.trees[n]), "agent_id": f"a{n}", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": f"git commit -m {n}"}, "tool_response": {"stdout": ""}, **more}
+        return {**self.event(name, **event), "cwd": self.trees[n]}
+
+    def test_each_hears_its_own_result(self):
+        bad = {"verdict": {"result": "fail", "findings": [finding()]}}
+        self.stand_in({}, {}, bad)
+        commits = []
+        for n, tree in enumerate(self.trees):
+            (tree / f"part{n}.py").write_text(f"print({n})\n")
+            for words in (["add", "-A"], ["commit", "-qm", f"Part {n}"]):
+                subprocess.run(["git", *words], cwd=tree, check=True, capture_output=True)
+            commits.append(subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, check=True, capture_output=True, encoding="utf-8").stdout.strip())
+        # From the third call on, every one of them fails.
+        answers = self.at_once([self.done(n) for n in range(self.MANY)])
+        self.assertEqual(sorted(code for *_, code in answers), [0, 0] + [2] * (self.MANY - 2), answers)
+        for (out, err, code), commit in zip(answers, commits):
+            text = err if code else json.loads(out)["systemMessage"]
+            self.assertIn(commit[:7], text)
+            self.assertFalse([c for c in commits if c != commit and c[:7] in text], "somebody else's result")
+        state = self.state()
+        self.assertEqual({o["commit"] for o in state["outcomes"]}, set(commits))
+        self.assertEqual((state["wanted"], state["running"]), ([], None))
+        self.assertEqual(len(self.calls()), self.MANY)
+        for (*_, code), n in zip(answers, range(self.MANY)):
+            self.assertEqual(self.gate(f"git push origin agent{n}") is None, code == 0, n)
+        self.assertEqual(len(self.nodes("assay-verdict")), self.MANY)
+        self.assertFalse((self.home / "errors.log").exists())
+
+    def test_no_line_is_lost(self):
+        """Eight edits of each agent, all at the same time."""
+        calls = [self.done(n, "file", tool_name="Edit", tool_input={"file_path": str(self.trees[n] / f"{i}.py")}) for i in range(8) for n in range(self.MANY)]
+        self.assertEqual({(out, err, code) for out, err, code in self.at_once(calls)}, {("", "", 0)})
+        seen = sorted((e["agent"], e["path"]) for e in self.log())
+        self.assertEqual(seen, sorted((f"a{n}", f"{i}.py") for i in range(8) for n in range(self.MANY)))
 
 
 class Memb(Case):
@@ -607,10 +839,15 @@ class Identity(Case):
             self.assertIn("Commit messages:", self.session("session", source)[0])
         for part in ("identity-1", "identity-2", "session"):
             self.assertEqual(self.session(part, "resume")[0], "")
-        write = lambda path: self.hook("ui", hook_event_name="PreToolUse", tool_name="Write", tool_input={"file_path": str(self.repo / path)}).stdout
+        write = lambda path, env=None: self.hook("ui", env, hook_event_name="PreToolUse", tool_name="Write", tool_input={"file_path": str(self.repo / path)}).stdout
         self.assertEqual(write("app.py"), "")
+        self.assertEqual(write("b.css", {"MEMB_OFF": "1"}), "", "switched off is off")
         self.assertIn("Grey and calm", write("web\\new\\a.html"))
         self.assertEqual(write("b.css"), "", "once for a session")
+        self.session("identity-2", "compact")
+        (self.home / "config.toml").write_text(f"memb = '{slow_memb_exe()}'\n")
+        self.assertIn("Grey and calm", write("b.css"), "slow is not off")
+        (self.home / "config.toml").unlink()
         for part in ("session", "identity-1", "identity-2"):
             self.session(part, "compact")
         self.assertIn("Grey and calm", write("b.css"))
