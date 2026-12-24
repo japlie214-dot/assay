@@ -162,7 +162,7 @@ pub fn run(job: &Job) -> Report {
         }
     };
     // Ends everything the auditor started, too: a server it left running keeps the copy locked.
-    let family = Family::of(&child);
+    let family = Family::of(&child, job.temp);
     let (tell, lines) = channel();
     if let Some(out) = child.stdout.take() {
         std::thread::spawn(move || {
@@ -364,7 +364,7 @@ struct Family(windows_sys::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl Family {
-    fn of(child: &std::process::Child) -> Self {
+    fn of(child: &std::process::Child, _: &Path) -> Self {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -397,12 +397,45 @@ impl Drop for Family {
     }
 }
 
+/// Everything that was started with the auditor's own `ASSAY_HOME`, which no other process has. Claude
+/// Code gives each command a session of its own, so neither a process group nor the parent tells who
+/// belongs to it: a server in the background has lost both.
 #[cfg(not(windows))]
-struct Family;
+struct Family(Vec<u8>);
+
 #[cfg(not(windows))]
 impl Family {
-    fn of(_: &std::process::Child) -> Self {
-        Self
+    fn of(_: &std::process::Child, temp: &Path) -> Self {
+        Self(format!("ASSAY_HOME={}", temp.join("assay").display()).into_bytes())
+    }
+
+    fn members(&self) -> Vec<libc::pid_t> {
+        let is_member = |pid: &libc::pid_t| {
+            std::fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|all| all.split(|b| *b == 0).any(|one| one == self.0.as_slice()))
+        };
+        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        all.filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(is_member).collect()
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Family {
+    fn drop(&mut self) {
+        // Again, for what one of them started in the meantime.
+        for _ in 0..20 {
+            let members = self.members();
+            if members.is_empty() {
+                return;
+            }
+            for pid in members {
+                // SAFETY: a plain call; a process that has just ended is no harm.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -468,6 +501,33 @@ mod tests {
             assert!(!did_run(text), "{text}");
         }
         assert_eq!(said(&serde_json::json!([{"type": "text", "text": "a"}])), "a");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_auditor_left_running_ends_with_it() {
+        let temp = std::env::temp_dir().join(format!("assay-family-{}", std::process::id()));
+        let start = |home: &Path| {
+            // The shell leaves at once, and what it started has another session and another parent.
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "setsid sleep 60 >/dev/null 2>&1 &"]).env("ASSAY_HOME", home.join("assay"));
+            let mut shell = shell.spawn().unwrap();
+            shell.wait().unwrap();
+            (Family::of(&shell, home), shell)
+        };
+        let (ours, _a) = start(&temp);
+        let (other, _b) = start(&temp.with_extension("2"));
+        let begun = |f: &Family| {
+            (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                !f.members().is_empty()
+            })
+        };
+        assert!(begun(&ours) && begun(&other));
+        let again = Family(ours.0.clone());
+        drop(ours);
+        assert!(again.members().is_empty());
+        assert_eq!(other.members().len(), 1, "somebody else's goes on");
     }
 
     /// Lines as Claude Code 2.1.357 wrote them, shortened.

@@ -12,7 +12,7 @@ const TRY_AGAIN_MS: [u64; 6] = [20, 50, 100, 200, 400, 750];
 
 pub const DAY_MS: u64 = 86_400_000;
 
-/// `ASSAY_HOME`, or `%USERPROFILE%\.assay`.
+/// `ASSAY_HOME`, or `.assay` in the person's own folder.
 pub fn home() -> PathBuf {
     if let Some(dir) = std::env::var_os("ASSAY_HOME").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
@@ -68,9 +68,29 @@ fn local(ms: u64) -> u64 {
     ((u64::from(here.dwHighDateTime) << 32 | u64::from(here.dwLowDateTime)).saturating_sub(GAP)) / 10_000
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn local(ms: u64) -> u64 {
-    ms
+    let Ok(secs) = libc::time_t::try_from(ms / 1000) else { return ms };
+    // SAFETY: a zeroed structure of this function, filled in by the call.
+    let gap = unsafe {
+        let mut here: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&secs, &mut here).is_null() {
+            return ms;
+        }
+        here.tm_gmtoff
+    };
+    #[allow(clippy::useless_conversion)] // not everywhere the same type
+    ms.saturating_add_signed(i64::from(gap) * 1000)
+}
+
+/// Makes a folder and those above it. The log holds what the person said, so where a home folder may be
+/// read by others, these may not.
+pub fn make_folder(dir: &Path) -> io::Result<()> {
+    let mut maker = fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    maker.create(dir)
 }
 
 fn civil(ms: u64) -> (i64, i64, i64, u64, u64, u64) {
@@ -91,7 +111,7 @@ fn civil(ms: u64) -> (i64, i64, i64, u64, u64, u64) {
 /// Writes a sibling file and swaps it in, so a reader sees the old text or the new, never half.
 pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        make_folder(dir)?;
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), now_ms()));
@@ -124,13 +144,13 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     replace(path, &text).map_err(|e| format!("{} cannot be written: {e}", path.display()))
 }
 
-/// A lock held for as long as the value lives. Windows drops it when the process ends, however it
+/// A lock held for as long as the value lives. The system drops it when the process ends, however it
 /// ends, so a crash never leaves one behind.
 pub struct Lock(#[allow(dead_code)] File);
 
 fn lock_file(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        make_folder(dir)?;
     }
     OpenOptions::new().create(true).truncate(false).write(true).open(path)
 }
@@ -182,8 +202,11 @@ fn make_writable(dir: &Path) {
             continue;
         };
         if meta.is_dir() {
+            // Outside Windows a file is removed by changing its folder.
+            #[cfg(unix)]
+            let _ = fs::set_permissions(entry.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700));
             make_writable(&entry.path());
-        } else if meta.permissions().readonly() {
+        } else if cfg!(windows) && meta.permissions().readonly() {
             let mut open = meta.permissions();
             open.set_readonly(false);
             let _ = fs::set_permissions(entry.path(), open);
@@ -273,6 +296,20 @@ mod tests {
         assert!(Lock::attempt(&path).is_none());
         drop(held);
         assert!(Lock::attempt(&path).is_some());
+        assert!(remove_folder(&dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_are_private_and_read_only_ones_can_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("modes");
+        let made = dir.join("a").join("b");
+        make_folder(&made).unwrap();
+        assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        // As the module cache of Go leaves them.
+        fs::write(made.join("x"), "x").unwrap();
+        fs::set_permissions(&made, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(remove_folder(&dir));
     }
 

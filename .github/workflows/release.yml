@@ -1,27 +1,49 @@
 name: Release
 # A tag vX.Y.Z builds the plugin from that commit, publishes it as a GitHub release and points the
-# marketplace file on the default branch at it. It fails unless the tag and every version agree.
+# marketplace file on the default branch at it. The package for Linux is built first and goes with it. It fails unless the tag and every version agree.
 on:
   push:
     tags: ["v*"]
 permissions:
   contents: write
 jobs:
-  release:
-    runs-on: windows-latest
+  linux:
+    # As old as memb for Linux allows: a program built here does not start with an older glibc.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: cargo test --release --locked
       - run: cargo build --release --locked
-      - run: python -I scripts/package.py --tag ${{ github.ref_name }}
+      - run: python3 -I scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/assay-*-linux-x64.zip
+          if-no-files-found: error
+  release:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
+      - run: rustup update stable
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - shell: pwsh
+        run: python -I scripts/package.py --tag ${{ github.ref_name }} --linux-zip (Get-Item linux/*.zip).FullName
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
-          gh release create "${{ github.ref_name }}" "dist/assay-$version.zip" dist/SHA256SUMS.txt `
+          gh release create "${{ github.ref_name }}" "dist/assay-$version.zip" "dist/assay-$version-linux-x64.zip" dist/SHA256SUMS.txt `
             --title "Assay $version" --notes-file dist/RELEASE.md --verify-tag
       - name: Point the marketplace at the release
         shell: pwsh

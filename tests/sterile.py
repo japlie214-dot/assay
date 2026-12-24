@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import hooks
 
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+CLAUDE = Path.home() / ".local" / "bin" / f"claude{hooks.EXE}"
 WORD = "PINEAPPLE"
 PAGE = '''<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Counter</title>
@@ -109,5 +109,5 @@ class Sterile(hooks.Case):
 
 
 if __name__ == "__main__":
-    hooks.PROGRAM = Path(__file__).resolve().parent.parent / "dist" / "plugin" / "server" / "assay.exe"
+    hooks.PROGRAM = Path(__file__).resolve().parent.parent / "dist" / "plugin" / "server" / f"assay{hooks.EXE}"
     unittest.main()

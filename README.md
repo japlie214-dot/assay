@@ -6,11 +6,12 @@ You work as usual. After each commit an auditor starts in the background: a clea
 
 ## Install
 
-Windows, [memb](https://github.com/japlie214-dot/memberBerries) 0.64.0 or later, and Claude Code.
+Windows or Linux (x86-64), [memb](https://github.com/japlie214-dot/memberBerries) 0.64.0 or later, and Claude Code.
 
 ```
 claude plugin marketplace add japlie214-dot/assay
-claude plugin install assay@assay
+claude plugin install assay@assay          # Windows
+claude plugin install assay-linux@assay    # Linux
 ```
 
 Then, in a project: "switch Assay on here". Nothing is recorded or checked in a project where you have not done that.
@@ -36,7 +37,7 @@ To let a commit through as it is, type `! assay allow <commit> --reason "..."` i
 | test | Code without a visible effect | Also run the tests, and try something wrong |
 | journey | Anything a person sees or uses, and every release | Also use the software from the start to a finished task |
 
-The auditor proposes; `assay.exe` decides whether the verdict counts:
+The auditor proposes; the program `assay` decides whether the verdict counts:
 
 - A pass without the commands that its depth asks for is refused.
 - An identity finding must quote a line that is really in the identity text. Otherwise it becomes a remark, and remarks never block.
@@ -49,9 +50,11 @@ The auditor proposes; `assay.exe` decides whether the verdict counts:
 | | |
 |---|---|
 | In memb, pocket `assay-<project>` | Identity, run card, verdicts, findings |
-| `%USERPROFILE%\.assay\projects\<project>` | The log of messages, files and commands, and the state |
-| `%USERPROFILE%\.assay\audits\<id>` | What the auditor was given and what it did, for 30 days |
-| `%USERPROFILE%\.assay\config.toml` | Settings, if you want other ones |
+| `~/.assay/projects/<project>` | The log of messages, files and commands, and the state |
+| `~/.assay/audits/<id>` | What the auditor was given and what it did, for 30 days |
+| `~/.assay/config.toml` | Settings, if you want other ones |
+
+`~` is your own folder; on Windows that is `%USERPROFILE%`.
 
 The case of an audit (messages, diff, output of commands) goes to Claude, like your normal session, with credentials replaced by `[REDACTED]`. Nothing goes anywhere else.
 
@@ -65,7 +68,7 @@ timeout_minutes = 30
 max_budget_usd = 3.0
 compact_at_tokens = 250000
 settle_seconds = 15        # quick commits become one audit
-# claude = "C:/path/to/claude.exe"
+# claude = "C:/path/to/claude.exe"      # on Linux "/path/to/claude"
 # memb = "C:/path/to/memb.exe"
 # browser = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"]
 ```
@@ -76,16 +79,24 @@ settle_seconds = 15        # quick commits become one audit
 
 - The auditor has a full shell. The run card tells it what to leave alone; nothing forces it.
 - It cannot use a program that needs a real terminal window.
+- A project with `Browser: yes` needs Google Chrome, or another `browser` line in the settings. Without it the auditor says that the browser did not start.
 - A push hidden in a script or a git alias is not noticed.
 
 ## Build
 
-Rust and MSVC. `cargo build --release`, then `python scripts/package.py`.
+Rust, and MSVC on Windows or a C compiler on Linux. `cargo build --release`, then `python scripts/package.py`.
+
+On Linux that also makes a marketplace of your own build:
+
+```
+claude plugin marketplace add ./dist/linux-marketplace
+claude plugin install assay-linux@assay-local
+```
 
 | Test | What it covers |
 |---|---|
 | `cargo test` | The rules |
 | `python tests/hooks.py` | Hooks and commands with real git and real memb, a stand-in for the auditor |
-| `python tests/shells.py` | Random commands: Assay sees a push exactly when Bash or PowerShell really runs one |
+| `python tests/shells.py` | Random commands: Assay sees a push exactly when Bash, or on Windows PowerShell, really runs one |
 | `python tests/live.py` | Real Claude Code sessions, on scratch data |
 | `python scripts/eval.py` | The auditor itself, on 49 cases with a known answer |

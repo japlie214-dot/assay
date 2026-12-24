@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The pane in a real Claude Code window, read from the screen. Needs `pip install pywinpty pyte`.
+"""The pane in a real Claude Code window, read from the screen. Needs `pip install pyte` and
+`pywinpty` on Windows, `ptyprocess` elsewhere.
 
     python tests/window.py
 """
@@ -14,7 +15,11 @@ import uuid
 from pathlib import Path
 
 import pyte
-import winpty
+
+if sys.platform == "win32":
+    from winpty import PtyProcess
+else:
+    from ptyprocess import PtyProcessUnicode as PtyProcess
 
 sys.path.insert(0, str(Path(__file__).parent))
 import hooks
@@ -30,7 +35,7 @@ class Window:
         env = {k: v for k, v in case.env.items() if not k.startswith("CLAUDE")}
         words = [str(live.CLAUDE), "--plugin-dir", str(live.PLUGIN), "--setting-sources", "project", "--strict-mcp-config", "--model", "haiku",
                  "--permission-mode", "acceptEdits", *(more or ["--session-id", self.new_chat(case)])]
-        self.p = winpty.PtyProcess.spawn(words, cwd=str(case.repo), env=env, dimensions=(ROWS, COLUMNS))
+        self.p = PtyProcess.spawn(words, cwd=str(case.repo), env=env, dimensions=(ROWS, COLUMNS))
         self.lock = threading.Lock()
         threading.Thread(target=self.read, daemon=True).start()
         case.addCleanup(self.close)
@@ -81,7 +86,7 @@ class Window:
         raise AssertionError("no prompt:\n" + text)
 
     def close(self):
-        subprocess.run(["taskkill", "/PID", str(self.p.pid), "/T", "/F"], capture_output=True)
+        hooks.end_with_children(self.p.pid)
 
 
 class Pane(hooks.Case):
@@ -131,7 +136,7 @@ class Pane(hooks.Case):
         two.until(r"IDENTITY IN THIS CHAT \(2\)")
 
         # P2: the first interface file brings the UI, while the pane stays open.
-        one.keys("Write a file target/look.css with exactly this line and nothing else: a { color: gray }")
+        one.keys("Use the Write tool, not the shell, to make a file target/look.css with exactly this line and nothing else: a { color: gray }")
         screen = one.until(r"IDENTITY IN THIS CHAT \(3\)", 90)
         self.assertRegex(screen, r"ui +with the first interface file \d\d:\d\d")
         self.assertNotIn("NOT IN THIS CHAT", screen)
@@ -202,7 +207,7 @@ class Pane(hooks.Case):
         text = w.text()[w.text().index("have to decide?") + 15:].split("✻")[0]
         print("\n" + text)
         self.assertIn("?", text)
-        text = "\n".join(l for l in text.splitlines() if "assay.exe" not in l and not l.strip().startswith("!"))
+        text = "\n".join(l for l in text.splitlines() if "/server/assay" not in l and not l.strip().startswith("!"))
         self.assertNotRegex(text, r"\bF\d\b|README|\w\(\)|\b(?=[0-9a-f]*\d)[0-9a-f]{7}\b")
 
     def test_one_line_each(self):  # P6
@@ -211,11 +216,11 @@ class Pane(hooks.Case):
         w.keys("/assay")
         off = w.until("switched off")
         self.assertNotIn("IN THIS CHAT", off)
-        self.assertRegex(off, r"PROJECT +Assay")
+        self.assertRegex(off, rf"PROJECT +{re.escape(hooks.ROOT.name)}")
         self.on()
         w.keys("/assay")
         w.until("no identity yet")
-        (self.home / "config.toml").write_text("memb = 'C:/nowhere/memb.exe'\n")
+        (self.home / "config.toml").write_text("memb = '/nowhere/memb.exe'\n")
         w.keys("/assay")
         w.until("Assay needs memb")
 
@@ -225,5 +230,5 @@ if __name__ == "__main__":
         sys.argv.remove("--as-is")
     else:
         live.plugin()
-    hooks.PROGRAM = live.PLUGIN / "server" / "assay.exe"
+    hooks.PROGRAM = live.PLUGIN / "server" / f"assay{hooks.EXE}"
     unittest.main()

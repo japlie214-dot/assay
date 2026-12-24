@@ -86,8 +86,9 @@ pub fn queue(project: &Project, commit: &str, adjust: impl FnOnce(&mut Wanted)) 
 }
 
 /// Starts the runner so that it outlives this process and everything above it. When a session is
-/// closed, Windows ends the hook with all its children. So a process in between starts the runner and
-/// leaves: the runner is then nobody's child.
+/// closed, the hook is ended with all its children. So a process in between starts the runner and
+/// leaves: the runner is then nobody's child. Outside Windows it also gets a session of its own, which
+/// no signal to the hook's group or terminal reaches.
 fn start(name: &str) -> Result<(), String> {
     let status = spawn(&["start-runner", name]).and_then(|mut c| c.wait()).map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err("the audit could not be started".into()) }
@@ -107,8 +108,17 @@ fn spawn(words: &[&str]) -> std::io::Result<std::process::Child> {
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, flags);
-        #[cfg(not(windows))]
-        let _ = flags;
+        #[cfg(unix)]
+        {
+            let _ = flags;
+            // SAFETY: between fork and exec only this one call, which is allowed there.
+            unsafe {
+                std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+        }
         command.spawn()
     };
     #[cfg(windows)]

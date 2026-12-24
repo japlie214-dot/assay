@@ -77,7 +77,7 @@ def judge(changes):
 if __name__ == "__main__":
     if "--as-is" not in sys.argv:
         live.plugin()
-    hooks.PROGRAM = live.PLUGIN / "server" / "assay.exe"
+    hooks.PROGRAM = live.PLUGIN / "server" / f"assay{hooks.EXE}"
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         changes = list(pool.map(run, [True, False] * 3))
     random.shuffle(changes)

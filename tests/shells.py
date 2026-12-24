@@ -2,7 +2,7 @@
 
     python tests/shells.py --program target/release/assay.exe [--seed 1] [--count 200]
 
-Random commands are put together from the pieces below and run in Git Bash and in PowerShell, where `git` is a
+Random commands are put together from the pieces below and run in Bash (on Windows that of Git) and, on Windows, in PowerShell, where `git` is a
 function that only writes a line. The gate is asked about the same commands. The other pieces do nothing but print."""
 import argparse
 import random
@@ -135,9 +135,10 @@ class Shells(hooks.Case):
             (folder / f"{n}.txt").write_text(command + "\n", encoding="utf-8", newline="\n")
         if name == "Bash":
             (folder / "all.sh").write_text(RUN_BASH.replace("COUNT", str(len(commands) - 1)), newline="\n")
-            # Not the bash.exe of Windows, which starts Linux.
-            inside = Path(subprocess.run(["git", "--exec-path"], capture_output=True, encoding="utf-8", check=True).stdout.strip())
-            bash = inside.parents[2] / "bin" / "bash.exe"
+            bash = "bash"
+            if hooks.WINDOWS:  # not the bash.exe of Windows, which starts Linux
+                inside = Path(subprocess.run(["git", "--exec-path"], capture_output=True, encoding="utf-8", check=True).stdout.strip())
+                bash = inside.parents[2] / "bin" / "bash.exe"
             subprocess.run([str(bash), "all.sh"], cwd=folder, timeout=300)
         else:
             (folder / "all.ps1").write_text(RUN_POWERSHELL.replace("COUNT", str(len(commands) - 1)))
@@ -158,6 +159,8 @@ class Shells(hooks.Case):
             return '"deny"' in said or "did not check this push" in said
 
         for name, pieces, between in (("Bash", BASH, ["; ", " && ", "\n", " | "]), ("PowerShell", POWERSHELL, ["; ", "\n"])):
+            if name == "PowerShell" and not hooks.WINDOWS:
+                continue
             commands = list(dict.fromkeys(make(dice, name, pieces, between) for _ in range(COUNT)))
             real = {(name, c): r for c, r in zip(commands, self.really(name, commands)) if r is not None}
             with ThreadPoolExecutor(4) as pool:

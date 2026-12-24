@@ -46,7 +46,9 @@ pub const HELP: &str = "Assay checks every commit in the background and opens `g
 pub fn command(words: &str) -> String {
     let path =
         std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| "assay".into());
-    if path.contains(' ') { format!("& \"{path}\" {words}") } else { format!("{path} {words}") }
+    // Only PowerShell needs the `&`, and Bash would take it for something else.
+    let call = if cfg!(windows) { "& " } else { "" };
+    if path.contains(' ') { format!("{call}\"{path}\" {words}") } else { format!("{path} {words}") }
 }
 
 /// A command in a message is one that can be copied: nobody has `assay` on the search path.

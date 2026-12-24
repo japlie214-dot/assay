@@ -22,7 +22,7 @@ import hooks
 ROOT = Path(__file__).resolve().parent.parent
 PACKED = ROOT / "dist" / "plugin"
 PLUGIN = Path(tempfile.gettempdir()) / "assay-live-plugin"
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+CLAUDE = Path.home() / ".local" / "bin" / f"claude{hooks.EXE}"
 # Only what the scenarios need, in their own scratch repository.
 ALLOWED = [f"{shell}({what} *)" for shell in ("Bash", "PowerShell") for what in ("git", "python app.py", "python -c")] + ["Edit", "Write", "Read", "Agent"]
 APP = '''import sys
@@ -108,7 +108,7 @@ class Session:
         return "\n".join(out)
 
     def close(self):
-        subprocess.run(["taskkill", "/PID", str(self.p.pid), "/T", "/F"], capture_output=True)
+        hooks.end_with_children(self.p.pid)
         self.p.wait()
         self.p.stdin.close()
         self.p.stdout.close()
@@ -264,5 +264,5 @@ if __name__ == "__main__":
         sys.argv.remove("--as-is")
     else:
         plugin()
-    hooks.PROGRAM = PLUGIN / "server" / "assay.exe"
+    hooks.PROGRAM = PLUGIN / "server" / f"assay{hooks.EXE}"
     unittest.main()
