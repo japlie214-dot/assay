@@ -70,7 +70,8 @@ compact_at_tokens = 250000
 settle_seconds = 15        # quick commits become one audit
 # claude = "C:/path/to/claude.exe"      # on Linux "/path/to/claude"
 # memb = "C:/path/to/memb.exe"
-# browser = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+# browser_path = "/usr/bin/helium"      # a browser built on Chromium, in place of Google Chrome
+# browser = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"]   # the server that drives it
 ```
 
 `assay help` lists the commands, `assay doctor` says whether everything is in place, `assay stats` whether it is worth it.
@@ -79,7 +80,7 @@ settle_seconds = 15        # quick commits become one audit
 
 - The auditor has a full shell. The run card tells it what to leave alone; nothing forces it.
 - It cannot use a program that needs a real terminal window.
-- A project with `Browser: yes` needs Google Chrome, or another `browser` line in the settings. Without it the auditor says that the browser did not start.
+- A project with `Browser: yes` needs Google Chrome, or another browser built on Chromium. On Linux, Helium, Brave, Edge, Vivaldi and Chromium are found by themselves; for any other, put the full path in `browser_path`. The auditor's browser has an empty profile, never yours. Without it the auditor says that the browser did not start.
 - A push hidden in a script or a git alias is not noticed.
 
 ## Build

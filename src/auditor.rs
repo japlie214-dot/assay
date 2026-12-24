@@ -67,12 +67,35 @@ pub fn program(config: &Config) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The browser that is given to the server: the setting, or what is installed. Nothing where the server
+/// finds Google Chrome by itself, or where the person set up a server of their own.
+pub fn browser(config: &Config) -> Option<String> {
+    if config.browser_path.is_some() || cfg!(windows) || config.browser != Config::default().browser {
+        return config.browser_path.clone();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    installed(&std::env::split_paths(&path).collect::<Vec<_>>())
+}
+
+fn installed(folders: &[PathBuf]) -> Option<String> {
+    // Chromium last: on Ubuntu it is a Snap, which cannot see every folder.
+    const KNOWN: [&str; 6] = ["helium", "brave-browser", "microsoft-edge", "vivaldi", "chromium", "chromium-browser"];
+    let find = |name: &str| folders.iter().map(|f| f.join(name)).find(|p| p.is_file());
+    if find("google-chrome").is_some() {
+        return None;
+    }
+    KNOWN.iter().find_map(|name| find(name)).map(|p| p.to_string_lossy().into_owned())
+}
+
 fn arguments(job: &Job) -> Vec<String> {
     let mut args: Vec<String> = vec!["-p".into(), job.message.into()];
     let mut tools: Vec<String> = TOOLS.map(String::from).into();
     if job.browser {
         // Not with --safe-mode: that also removes a server given on purpose.
-        let mut server = job.config.browser.iter();
+        let path = browser(job.config);
+        let path = path.iter().flat_map(|p| ["--executable-path", p]).map(String::from);
+        let server: Vec<String> = job.config.browser.iter().cloned().chain(path).collect();
+        let mut server = server.iter();
         let command = server.next().cloned().unwrap_or_default();
         let rest: Vec<&String> = server.collect();
         // npx and its like are scripts on Windows, which only cmd can start.
@@ -463,6 +486,39 @@ mod tests {
                 assert!(args.iter().any(|a| a == flag), "{flag}");
             }
         }
+    }
+
+    #[test]
+    fn another_browser_is_given_to_the_server() {
+        let here = Path::new("x");
+        let config: Config = toml::from_str("browser_path = '/usr/bin/helium'").unwrap();
+        let args = arguments(&Job {
+            message: "go",
+            prompt_file: here,
+            work: here,
+            temp: here,
+            browser: true,
+            config: &config,
+        });
+        assert!(args.iter().any(|a| a.contains(r#""--isolated","--executable-path","/usr/bin/helium"]"#)), "{args:?}");
+        // A server of the person's own gets nothing that they did not ask for.
+        let own: Config = toml::from_str("browser = ['other']").unwrap();
+        assert_eq!(browser(&own), None);
+    }
+
+    #[test]
+    fn a_browser_is_found_where_there_is_no_chrome() {
+        let dir = std::env::temp_dir().join(format!("assay-browser-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folders = [dir.join("nowhere"), dir.clone()];
+        assert_eq!(installed(&folders), None);
+        for name in ["chromium", "helium"] {
+            std::fs::write(dir.join(name), "").unwrap();
+            assert_eq!(installed(&folders).as_deref(), dir.join(name).to_str());
+        }
+        std::fs::write(dir.join("google-chrome"), "").unwrap();
+        assert_eq!(installed(&folders), None);
+        assert!(files::remove_folder(&dir));
     }
 
     #[test]
