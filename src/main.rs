@@ -49,6 +49,11 @@ pub fn command(words: &str) -> String {
     if path.contains(' ') { format!("& \"{path}\" {words}") } else { format!("{path} {words}") }
 }
 
+/// A command in a message is one that can be copied: nobody has `assay` on the search path.
+pub fn runnable(text: &str) -> String {
+    text.replace("`assay ", &format!("`{}", command("")))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -76,7 +81,7 @@ fn main() {
     match commands::run(&words) {
         Ok(code) => std::process::exit(code),
         Err(why) => {
-            eprintln!("{why}");
+            eprintln!("{}", runnable(&why));
             std::process::exit(1);
         }
     }

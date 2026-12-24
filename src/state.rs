@@ -204,6 +204,15 @@ impl State {
         Ok(repo.git(&args)?.lines().map(str::to_owned).collect())
     }
 
+    /// Why nothing is left to check at `head`, when it was not cleared itself.
+    pub fn how_open(&self, repo: &Repo, head: &str) -> &'static str {
+        if self.cleared.iter().any(|c| repo.is_ancestor(head, &c.commit)) {
+            "part of what was settled before"
+        } else {
+            "it is published already, without a pass"
+        }
+    }
+
     pub fn clear(&mut self, commit: &str, kind: Kind, base: &str, depth: Option<Depth>, reason: &str) {
         self.cleared.retain(|c| c.commit != commit);
         self.cleared.push(Cleared {

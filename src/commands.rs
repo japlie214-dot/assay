@@ -55,7 +55,7 @@ fn repo() -> Result<Repo, String> {
 fn here() -> Result<Project, String> {
     repo()?;
     Project::of_or_moved(&folder()?)?
-        .ok_or_else(|| "Assay is not switched on for this repository. `assay init` does that.".into())
+        .ok_or_else(|| format!("Assay is not switched on for this repository. `{}` does that.", crate::command("init")))
 }
 
 fn init(words: &[&str]) -> Result<i32, String> {
@@ -108,7 +108,11 @@ fn init(words: &[&str]) -> Result<i32, String> {
 fn off() -> Result<i32, String> {
     let project = here()?;
     project.switch_off()?;
-    println!("Assay is off for {}. Its pocket in memb stays; `assay init` switches it on again.", project.name);
+    println!(
+        "Assay is off for {}. Its pocket in memb stays; `{}` switches it on again.",
+        project.name,
+        crate::command("init")
+    );
     Ok(0)
 }
 
@@ -141,14 +145,14 @@ fn status() -> Result<i32, String> {
         );
     }
     if is_open {
-        let how =
-            state.cleared.iter().find(|c| c.commit == head).map_or("published, or part of a commit that passed", |c| {
-                match c.kind {
-                    Kind::Start => "Assay started from here",
-                    Kind::Pass => "passed",
-                    Kind::Allowed => "let through by you",
-                }
-            });
+        let how = state.cleared.iter().find(|c| c.commit == head).map_or_else(
+            || state.how_open(repo, &head),
+            |c| match c.kind {
+                Kind::Start => "Assay started from here",
+                Kind::Pass => "passed",
+                Kind::Allowed => "let through by you",
+            },
+        );
         println!("Push is open: {how}.");
     } else {
         let many = if unchecked.len() == 1 {
@@ -166,8 +170,10 @@ fn status() -> Result<i32, String> {
             && let Some(why) = runner::is_stopped(&state, repo, &head, repo.branch().as_deref())
         {
             println!(
-                "Assay stopped and waits for your decision ({}): `assay audit` for another round, or `assay allow`.",
-                why.text()
+                "Assay stopped and waits for your decision ({}): `{}` for another round, or `{}`.",
+                why.text(),
+                crate::command("audit"),
+                crate::command(&format!("allow {} --reason \"<why>\"", short(&head)))
             );
         }
     }
@@ -210,6 +216,10 @@ fn audit(words: &[&str]) -> Result<i32, String> {
         Waited::TooLong => return Err("the audit has not ended after four hours; `assay status` shows more".into()),
     };
     runner::claim(&project.dir(), &outcome.commit)?;
+    if matches!(outcome.end, End::Pass | End::Broken) {
+        // Whoever waited to push reads it here, and need not be woken for a later commit.
+        runner::no_longer_awaited(&project, &outcome.commit)?;
+    }
     println!("{}", outcome.text);
     Ok(match outcome.end {
         End::Pass => 0,
@@ -257,7 +267,7 @@ fn findings(all: bool) -> Result<i32, String> {
             println!("\n{}{}", if all { format!("[{}] ", n.text("state")) } else { String::new() }, n.desc);
         }
         if remarks.len() < total {
-            println!("\n{} more: `assay findings --all`", total - remarks.len());
+            println!("\n{} more: `{}`", total - remarks.len(), crate::command("findings --all"));
         }
     }
     if shown == 0 && remarks.is_empty() {
@@ -284,6 +294,7 @@ fn allow(words: &[&str]) -> Result<i32, String> {
         s.wanted.retain(|w| w.commit != commit);
         s.clear(&commit, Kind::Allowed, "", None, reason);
     })?;
+    runner::no_longer_awaited(&project, &commit)?;
     println!("{} and everything before it may be pushed. The next commit is checked again.", short(&commit));
     Ok(0)
 }
@@ -312,7 +323,14 @@ fn loaded(words: &[&str]) -> Result<i32, String> {
     }
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
     let rows = |key: &str| shown[key].as_array().cloned().unwrap_or_default();
-    for key in ["project", "line", "problem"] {
+    if shown["project"] != "" {
+        println!(
+            "Project {}: Assay is switched {}",
+            text(&shown["project"]),
+            if shown["on"] == true { "on" } else { "off" }
+        );
+    }
+    for key in ["line", "problem"] {
         if shown[key] != "" {
             println!("{}", text(&shown[key]));
         }
@@ -362,7 +380,11 @@ fn identity_show() -> Result<i32, String> {
     let project = here()?;
     let (_, known) = read_nodes(&project)?;
     if known.layers.is_empty() {
-        println!("{} has no identity yet. `assay identity set <layer> <file>` saves one layer.", project.name);
+        println!(
+            "{} has no identity yet. `{}` saves one layer.",
+            project.name,
+            crate::command("identity set <layer> <file>")
+        );
     } else {
         println!("{}", known.text());
         if let Some(ui) = known.layer("ui").filter(|l| !l.applies_to.is_empty()) {
@@ -412,7 +434,9 @@ fn runcard_show() -> Result<i32, String> {
     let project = here()?;
     let (_, known) = read_nodes(&project)?;
     match known.card {
-        None => println!("{} has no run card yet. `assay runcard set <file>` saves a draft.", project.name),
+        None => {
+            println!("{} has no run card yet. `{}` saves a draft.", project.name, crate::command("runcard set <file>"))
+        }
         Some(card) => {
             println!("{}", card.markdown());
             println!(
@@ -432,8 +456,9 @@ fn runcard_set(file: &str) -> Result<i32, String> {
     put(&mut memb, &project.pocket(), known.card.map(|c| c.node), card.node(&project.name))?;
     Known::from_nodes(&memb.nodes(&project.pocket())?).cache(&project);
     println!(
-        "The run card of {} is saved as a draft. Once the user agrees with it: `assay runcard approve`.",
-        project.name
+        "The run card of {} is saved as a draft. Once the user agrees with it: `{}`.",
+        project.name,
+        crate::command("runcard approve")
     );
     Ok(0)
 }

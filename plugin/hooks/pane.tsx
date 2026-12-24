@@ -14,8 +14,9 @@ const unfolded = atom({ plugin: 'assay', key: 'unfolded' } as const, '', { shape
 const WATCHED = ['Edit', 'Write', 'Bash', 'PowerShell']
 
 async function ask($: EngineInterface, ...more: string[]): Promise<Shown> {
+  let root = ''
   try {
-    const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? ''
+    root = ((await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? '').replaceAll('\\', '/')
     const answer = await $.process.run(
       [`${root}/server/assay.exe`, 'loaded', '--json', '--session', await $.session.id(), ...more],
       // Waiting for an audit to end takes as long as it takes, up to nine minutes.
@@ -25,7 +26,7 @@ async function ask($: EngineInterface, ...more: string[]): Promise<Shown> {
     return { loaded: JSON.parse(answer.stdout) as Loaded, failure: '' }
   } catch (error) {
     const why = (error instanceof Error ? error.message : String(error)).trim().split('\n')[0] ?? ''
-    return { loaded: null, failure: `Assay could not be read${why ? ` (${why.slice(0, 200)})` : ''}. Run "assay doctor".` }
+    return { loaded: null, failure: `Assay could not be read${why ? ` (${why.slice(0, 200)})` : ''}. Run: ${root ? `${root}/server/assay.exe` : 'assay'} doctor` }
   }
 }
 
@@ -142,7 +143,16 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {failure && <Text color="warning">{failure}</Text>}
-        {loaded.project && <Text bold>{loaded.project}</Text>}
+        {loaded.project && (
+          <Box flexDirection="column">
+            <Text>
+              <Text bold>PROJECT</Text>  {loaded.project}
+            </Text>
+            <Text>
+              <Text bold>ASSAY</Text>  <Text color={loaded.on ? 'success' : 'warning'}>{loaded.on ? 'switched on' : 'switched off'}</Text>
+            </Text>
+          </Box>
+        )}
         {loaded.line && <Text>{loaded.line}</Text>}
         {loaded.problem && <Text color="warning">{loaded.problem}</Text>}
         {loaded.given.length > 0 && (

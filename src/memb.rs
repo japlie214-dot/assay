@@ -7,12 +7,47 @@ use crate::project::quiet;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LEAST: (u32, u32, u32) = (0, 64, 0);
 const PATIENCE: Duration = Duration::from_secs(20);
+pub const SILENT: &str = "memb does not answer";
+static UNTIL: OnceLock<Instant> = OnceLock::new();
+
+/// For a process that must be done by then, whatever memb does.
+pub fn answer_before(until: Instant) {
+    let _ = UNTIL.set(until);
+}
+
+/// Half of the last second is still good for telling what is known.
+pub fn is_too_late() -> bool {
+    UNTIL.get().is_some_and(|until| Instant::now() >= *until + Duration::from_millis(500))
+}
+
+fn within(patience: Duration) -> Duration {
+    UNTIL.get().map_or(patience, |until| patience.min(until.saturating_duration_since(Instant::now())))
+}
+
+/// Runs memb for one short answer and ends it when none comes. For commands that print little: nobody
+/// reads along.
+fn once(command: &mut Command, patience: Duration) -> Result<Output, String> {
+    let failed = |e: std::io::Error| format!("memb could not be started: {e}");
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+    let until = Instant::now() + within(patience);
+    while child.try_wait().map_err(failed)?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SILENT.into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child.wait_with_output().map_err(failed)
+}
 
 /// The four forms, in the order in which one may point to the other.
 pub const FORMS: [&str; 4] = [
@@ -31,15 +66,15 @@ pub fn program() -> PathBuf {
 
 /// The version found, or one line that says what is missing.
 pub fn version() -> Result<String, String> {
+    version_within(PATIENCE)
+}
+
+fn version_within(patience: Duration) -> Result<String, String> {
     let program = program();
     if !program.is_file() {
         return Err(format!("Assay needs memb, and there is none at {}. Install memb first.", program.display()));
     }
-    let out = quiet(&program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("memb could not be started: {e}"))?;
+    let out = once(quiet(&program).arg("--version"), patience)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let found = text.trim().strip_prefix("memb ").unwrap_or("").to_owned();
     let parts: Vec<u32> = found.split(['.', '-']).take(3).filter_map(|p| p.parse().ok()).collect();
@@ -80,7 +115,7 @@ impl Memb {
 
     /// For callers that somebody waits for.
     pub fn start_within(patience: Duration) -> Result<Self, String> {
-        version()?;
+        version_within(patience)?;
         let mut child = quiet(program())
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -119,7 +154,7 @@ impl Memb {
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         loop {
-            let line = self.lines.recv_timeout(self.patience).map_err(|_| "memb does not answer".to_owned())?;
+            let line = self.lines.recv_timeout(within(self.patience)).map_err(|_| SILENT.to_owned())?;
             let Ok(mut reply) = serde_json::from_str::<Value>(&line) else { continue };
             if reply["id"] != id {
                 continue;
@@ -145,7 +180,7 @@ impl Memb {
     pub fn pocket(&mut self, id: &str) -> Result<Pocket, String> {
         let reply = self.call("list_pockets", json!({"id": id})).map_err(|e| {
             if e.starts_with("no such pocket") {
-                format!("memb has no pocket {id}. Run `assay init` in the project to make it.")
+                format!("memb has no pocket {id}. Run `{}` in the project to make it.", crate::command("init"))
             } else {
                 e
             }
@@ -206,12 +241,7 @@ impl Memb {
         let folder = files::home().join("tmp");
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let file = folder.join(format!("{pocket}-{}-{}.json", std::process::id(), files::now_ms()));
-        let out = quiet(program())
-            .args(["export", pocket, "--out"])
-            .arg(&file)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("memb could not be started: {e}"))?;
+        let out = once(quiet(program()).args(["export", pocket, "--out"]).arg(&file), PATIENCE)?;
         let read = files::read_json::<Value>(&file);
         let _ = std::fs::remove_file(&file);
         let Some(all) = read? else {

@@ -4,8 +4,10 @@ export type Given = { layer: string; when: string; note: string; text: string; c
 export type Missing = { layer: string; why: string }
 /** What `assay loaded --json` prints. */
 export type Loaded = {
+  /** The name it was switched on with; where it is off, the name of the folder. Empty outside git. */
   project: string
-  /** Said instead of everything else, for instance where Assay is off. */
+  on: boolean
+  /** Said instead of everything else, for instance how to switch Assay on. */
   line: string
   problem: string
   given: Given[]

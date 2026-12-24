@@ -143,13 +143,17 @@ fn why_missing(layer: &Layer) -> String {
 
 /// Everything the pane shows, or one line instead.
 pub fn describe(folder: &Path, session: &str) -> Value {
-    let line = |text: String| json!({"project": "", "line": text, "problem": "", "given": [], "missing": [], "audit": "", "busy": false});
+    let line = |text: String| json!({"project": "", "on": false, "line": text, "problem": "", "given": [], "missing": [], "audit": "", "busy": false});
     let project = match Project::of(folder) {
         Ok(Some(project)) => project,
-        Ok(None) if Repo::find(folder).is_none() => {
-            return line("Assay is off here: this folder is not in a git repository.".into());
+        Ok(None) => {
+            let Some(repo) = Repo::find(folder) else {
+                return line("Assay is off here: this folder is not in a git repository.".into());
+            };
+            let mut out = line("Nothing is checked here. Ask Claude to switch it on.".into());
+            out["project"] = json!(repo.top.file_name().unwrap_or_default().to_string_lossy());
+            return out;
         }
-        Ok(None) => return line("Assay is off in this project. Ask Claude to switch it on.".into()),
         Err(why) => return line(why),
     };
     let known = Memb::start().and_then(|mut m| m.nodes(&project.pocket())).map(|nodes| Known::from_nodes(&nodes));
@@ -157,6 +161,7 @@ pub fn describe(folder: &Path, session: &str) -> Value {
     let (audit, busy) = audit_line(&project).unwrap_or_else(|why| (why, false));
     let mut out = join(&read(&project, session), known.as_ref().ok(), now_ms());
     out["project"] = json!(project.name);
+    out["on"] = json!(true);
     out["problem"] = json!(problem);
     out["audit"] = json!(audit);
     out["busy"] = json!(busy);
@@ -212,7 +217,7 @@ fn audit_line(project: &Project) -> Result<(String, bool), String> {
             Some(c) if c.kind == Kind::Start => "Assay started from here".into(),
             Some(c) if c.kind == Kind::Allowed => "let through by you".into(),
             Some(c) => format!("passed{}", if c.depth == Some(Depth::Journey) { ", by using it" } else { "" }),
-            None => "nothing new to check".into(),
+            None => state.how_open(repo, &head).into(),
         },
         None | Some(End::Fail) if stopped.is_some() => {
             format!("stopped, you decide. {}", stopped.map(|w| w.text()).unwrap_or_default())

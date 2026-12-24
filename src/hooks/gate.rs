@@ -2,7 +2,8 @@
 
 use super::{Answer, Event};
 use crate::audit;
-use crate::memb::Memb;
+use crate::files::note_error;
+use crate::memb::{self, Memb};
 use crate::project::{Project, Repo, short};
 use crate::runner;
 use crate::shell::{self, Act};
@@ -18,7 +19,7 @@ fn deny(why: String) -> Answer {
 
 /// The push goes on, and everybody is told that nobody checked it.
 pub fn open_because(why: &str) -> Answer {
-    crate::files::note_error("gate", why);
+    let why = crate::runnable(why.trim_end_matches('.'));
     let text = format!("Assay did not check this push: {why}. No audit took place.");
     Answer::json(
         json!({"systemMessage": text, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}),
@@ -29,9 +30,13 @@ enum Say {
     Go,
     /// Goes on, with a word about why nobody looked.
     Unchecked(String),
+    /// Somebody looked, or is looking now.
     Stop(String),
+    /// Nobody looked yet, and that is only fair to say where somebody could.
+    NotYet(String),
 }
 
+/// An error means that nobody could check, and lets the push go on with that word.
 pub fn before(event: &Event) -> Result<Answer, String> {
     let command = event.input("command");
     // Nearly every command ends here.
@@ -55,27 +60,43 @@ pub fn before(event: &Event) -> Result<Answer, String> {
         }
         let state = State::read(&project.dir())?;
         for (commit, release) in targets(&project.repo, &step.act) {
-            match judge(&project, &state, &commit, release)? {
-                Say::Go => {}
-                Say::Unchecked(why) => unchecked = Some(why),
-                Say::Stop(why) => {
-                    // Before saying no: is there anything to wait for at all?
-                    if let Err(broken) = Memb::start_within(Duration::from_millis(2500))
-                        .and_then(|mut m| m.pocket(&project.pocket()).map(drop))
-                    {
-                        return Ok(open_because(&broken));
+            let (why, is_judged) = match judge(&project, &state, &commit, release)? {
+                Say::Go => {
+                    // What is written down here only decides who is woken later, never about the push.
+                    if let Err(e) = runner::no_longer_awaited(&project, &commit) {
+                        note_error("gate", &e);
                     }
-                    State::change(&project.dir(), |s| {
-                        if !s.push_waits.contains(&commit) {
-                            s.push_waits.push(commit.clone());
-                        }
-                    })?;
-                    return Ok(deny(why));
+                    continue;
                 }
+                Say::Unchecked(why) => {
+                    unchecked = Some(why);
+                    continue;
+                }
+                Say::Stop(why) => (why, true),
+                Say::NotYet(why) => (why, false),
+            };
+            // Before saying no: is there anything to wait for at all?
+            if let Err(broken) =
+                Memb::start_within(Duration::from_millis(2500)).and_then(|mut m| m.pocket(&project.pocket()).map(drop))
+            {
+                // A memb that is only slow takes nothing away from a result that is there.
+                if broken != memb::SILENT || !is_judged {
+                    return Err(broken);
+                }
+                note_error("gate", &broken);
             }
+            let noted = State::change(&project.dir(), |s| {
+                if !s.push_waits.contains(&commit) {
+                    s.push_waits.push(commit.clone());
+                }
+            });
+            if let Err(e) = noted {
+                note_error("gate", &e);
+            }
+            return Ok(deny(why));
         }
     }
-    Ok(unchecked.map_or_else(Answer::default, |why| open_because(&why)))
+    unchecked.map_or_else(|| Ok(Answer::default()), Err)
 }
 
 /// The commits that would leave this machine, and whether that is a release.
@@ -185,12 +206,12 @@ fn judge(project: &Project, state: &State, commit: &str, release: bool) -> Resul
         )));
     }
     if release && (is_clear || is_published) {
-        return Ok(Say::Stop(format!(
+        return Ok(Say::NotYet(format!(
             "A release needs one audit of everything since the release before, and {name} has not had it. Run `{}` in the background; it takes a few minutes and prints the result. Then try again.",
             crate::command(&format!("audit --release {name}"))
         )));
     }
-    Ok(Say::Stop(format!(
+    Ok(Say::NotYet(format!(
         "Assay has not checked {name} yet. Run `{}` in the background; it takes a few minutes and prints the result. Then try again.",
         crate::command(&format!("audit {name}"))
     )))

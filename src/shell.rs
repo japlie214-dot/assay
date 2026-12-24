@@ -59,7 +59,10 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
                 };
                 found.push(Step { act, dir: dir.clone() });
             }
-            "assay" if rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow")) => {
+            // Also `& $assay allow`: what the variable holds is not known here.
+            name if rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow"))
+                && (name == "assay" || rest.iter().any(|w| w == "--reason")) =>
+            {
                 found.push(Step { act: Act::Allow, dir: dir.clone() });
             }
             shell if SHELLS.contains(&shell) && depth < 3 => {
@@ -331,7 +334,9 @@ mod tests {
         );
         assert_eq!(acts("gh pr merge 5 --squash"), [Act::Merge]);
         assert_eq!(acts("& \"C:/x/bin/assay.exe\" allow abc --reason \"because\""), [Act::Allow]);
+        assert_eq!(acts("& $assay allow HEAD --reason \"because\""), [Act::Allow]);
         assert_eq!(acts("assay status"), []);
+        assert_eq!(acts("ufw allow 22"), []);
         assert_eq!(acts("git commit -am x && git push"), [Act::Commit, push(&[])]);
     }
 

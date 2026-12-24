@@ -10,7 +10,7 @@ const out = (stdout: string, exitCode = 0, stderr = '') => ({
 })
 // As `assay loaded --json` prints it.
 const LOADED = {
-  project: 'demo', line: '', problem: '', busy: false, audit: 'a59a2ee  passed',
+  project: 'demo', on: true, line: '', problem: '', busy: false, audit: 'a59a2ee  passed',
   given: [
     { layer: 'soul', when: 'at the start 20:31, again after compaction 21:07', note: '', text: 'It is quiet.', checks: ['It never speaks first.'] },
     { layer: 'voice', when: 'at the start 20:31', note: 'changed since: this chat has the older text', text: 'Short words.', checks: [] },
@@ -55,6 +55,8 @@ test('layers are listed with when, and unfold to what the chat got', async ($, o
   const text = (t: RegExp) => until(() => ui.find({ type: 'Text', text: t }))
   expect(await text(/IDENTITY IN THIS CHAT \(2\)/)).toBeTruthy()
   expect(asked[0]).toEqual(['C:/p/server/assay.exe', 'loaded', '--json', '--session', 'abc'])
+  expect(await text(/PROJECT {2}demo/)).toBeTruthy()
+  expect(await text(/ASSAY {2}switched on/)).toBeTruthy()
   expect(await text(/^changed since/)).toBeTruthy()
   expect(await text(/NOT IN THIS CHAT \(1\)/)).toBeTruthy()
   expect(await text(/ui +comes with the first interface file/)).toBeTruthy()
@@ -90,10 +92,11 @@ test('an open pane reads again after a file and at a turn, not after a read', as
 })
 
 test('one line is all there is where Assay is off', async ($, on) => {
-  engine(on, () => out(JSON.stringify({ ...LOADED, project: '', given: [], missing: [], audit: '', line: 'Assay is off in this project.' })))
+  engine(on, () => out(JSON.stringify({ ...LOADED, project: 'notes', on: false, given: [], missing: [], audit: '', line: 'Nothing is checked here. Ask Claude to switch it on.' })))
   await start($)
   const ui = await $.ui.mount(PANE)
-  expect(await until(() => ui.find({ type: 'Text', text: /Assay is off/ }))).toBeTruthy()
+  expect(await until(() => ui.find({ type: 'Text', text: /PROJECT {2}notes/ }))).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /ASSAY {2}switched off/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /CHAT|AUDIT/ })).toBeFalsy()
   await ui.unmount()
 })

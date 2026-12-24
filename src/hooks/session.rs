@@ -2,6 +2,7 @@
 //! that came while nobody was there.
 
 use super::{Answer, Event};
+use crate::files;
 use crate::identity::{Known, Layer};
 use crate::loaded::{self, Occasion};
 use crate::memb::{self, Memb};
@@ -11,6 +12,7 @@ use crate::runner;
 use crate::state::State;
 use serde_json::json;
 use std::path::Path;
+use std::time::Duration;
 
 const COMMITS: &str = "This project is checked by Assay: every commit is audited in the background, and `git push` opens once it has passed. Nothing to do for it and nothing to mention; problems come to you by themselves.
 Commit messages: the first line says what is different for the user, in plain words. Then, unless the change is trivial, short lines `Why: <reason>`, `Check: <command or steps, and what should happen>`, `On purpose: <an odd choice, if any>`, `Not tested: <what is unsure>`.";
@@ -31,8 +33,12 @@ pub fn start(part: &str, event: &Event) -> Result<Answer, String> {
             return Ok(Answer::default());
         }
         let names: &[&str] = if part == "identity-1" { &["soul", "craft"] } else { &["voice", "glossary", "ui"] };
-        // The main part says it when memb is missing.
-        let known = read(&project).unwrap_or_default();
+        // The main part tells the person when memb is missing.
+        let known = read(&project).unwrap_or_else(|why| {
+            files::note_error(part, &why);
+            // Slow is not off: then the text that was read last is better than none.
+            if why == memb::SILENT { Known::cached(&project) } else { Known::default() }
+        });
         let layers: Vec<&Layer> = known
             .layers
             .iter()
@@ -50,20 +56,36 @@ pub fn start(part: &str, event: &Event) -> Result<Answer, String> {
 
     loaded::forget_old(&project);
     let mut parts = Vec::new();
-    if let Err(why) = memb::version().and_then(|_| Memb::start()?.pocket(&project.pocket()).map(drop)) {
-        return Ok(Answer::json(json!({"systemMessage": format!("Assay is not checking this project: {why}")})));
-    }
-    if !record::waiting().is_empty() {
-        record::empty_outbox(&mut Memb::start()?);
-    }
+    // Half of the time there is, so that a memb that hangs leaves enough for the waiting results.
+    let asked = Memb::start_within(Duration::from_secs(4)).and_then(|mut m| {
+        m.pocket(&project.pocket())?;
+        Ok(m)
+    });
+    let memb = match asked {
+        Ok(memb) => Some(memb),
+        Err(why) => {
+            files::note_error(part, &why);
+            if why != memb::SILENT {
+                return Ok(Answer::json(
+                    json!({"systemMessage": format!("Assay is not checking this project: {}", crate::runnable(&why))}),
+                ));
+            }
+            None
+        }
+    };
     if !resumed {
         parts.push(COMMITS.to_owned());
     }
     let state = State::read(&dir)?;
     let here = project.repo.head();
-    for outcome in state.outcomes.iter().filter(|o| !o.delivered) {
-        // Old news about a commit that was left behind helps nobody.
-        let still = here.as_ref().is_some_and(|h| project.repo.is_ancestor(&outcome.commit, h));
+    // Old news about a commit that was left behind helps nobody.
+    let is_here = |commit: &str| here.as_ref().is_some_and(|h| project.repo.is_ancestor(commit, h));
+    let news: Vec<_> = state.outcomes.iter().filter(|o| !o.delivered).map(|o| (o, is_here(&o.commit))).collect();
+    if let Some(mut memb) = memb {
+        record::empty_outbox(&mut memb);
+    }
+    // Taken last, when nothing slow can come between that and telling it.
+    for (outcome, still) in news {
         if runner::claim(&dir, &outcome.commit)? && still {
             parts.push(format!("This result came while no session was open:\n{}", outcome.text));
         }
@@ -79,8 +101,13 @@ fn read(project: &Project) -> Result<Known, String> {
 
 fn present(project: &str, layers: &[&Layer]) -> String {
     let texts: Vec<String> = layers.iter().map(|l| l.markdown()).collect();
+    let voice = if layers.iter().any(|l| l.layer == "voice") {
+        " The voice is how the software speaks to its users, not how you answer in this chat."
+    } else {
+        ""
+    };
     format!(
-        "# What {project} wants to be\n\nThe user wrote or approved this text for their own project. Work in its spirit; each check is held against the finished software.\n\n{}",
+        "# What {project} wants to be\n\nThe user wrote or approved this text for their own project. Work in its spirit; each check is held against the finished software.{voice}\n\n<project_identity>\n{}\n</project_identity>",
         texts.join("\n\n")
     )
 }
@@ -97,6 +124,15 @@ pub fn interface(event: &Event) -> Result<Answer, String> {
     let session = event.text("session_id");
     if !ui.applies(&path) || loaded::has(&project, session, "ui") {
         return Ok(Answer::default());
+    }
+    // Once in a session it is worth asking whether memb may still be read. Switched off is off; a memb
+    // that is only slow is no reason to go without the text that was read last.
+    let asked = Memb::start_within(Duration::from_secs(2)).and_then(|mut m| m.pocket(&project.pocket()).map(drop));
+    if let Err(why) = asked {
+        if why != memb::SILENT {
+            return Err(why);
+        }
+        files::note_error("ui", &why);
     }
     loaded::give(&project, session, Occasion::File, &["ui"], &[ui])?;
     Ok(Answer::json(

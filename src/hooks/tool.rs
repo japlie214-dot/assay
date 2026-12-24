@@ -5,13 +5,13 @@ use crate::files::cut;
 use crate::project::Project;
 use crate::recorder::{What, tail};
 use crate::runner::{self, Look, Waited};
-use crate::state::{End, State};
+use crate::state::End;
 use crate::{files, shell};
 use serde_json::json;
 use std::time::Duration;
 
 /// A little less than the hook's own limit in `hooks.json`.
-const LONGEST: Duration = Duration::from_secs(3540);
+pub const LONGEST: Duration = Duration::from_secs(3540);
 
 pub fn after(event: &Event) -> Result<Answer, String> {
     let command = event.input("command");
@@ -40,20 +40,19 @@ pub fn after(event: &Event) -> Result<Answer, String> {
     match runner::wait(&project, &commit, LONGEST)? {
         Waited::Done(outcome) if runner::claim(&project.dir(), &commit)? => {
             // Somebody tried to push since the last pass, perhaps before a repair: tell them it is open.
-            let is_awaited = State::change(&project.dir(), |s| {
-                let waited = !s.push_waits.is_empty();
-                if outcome.end != End::Fail {
-                    s.push_waits.clear();
-                }
-                waited
-            })?;
-            let quiet = matches!(outcome.end, End::Pass | End::Broken) && !is_awaited;
+            let is_open = matches!(outcome.end, End::Pass | End::Broken);
+            let quiet = is_open && !runner::no_longer_awaited(&project, &commit).unwrap_or(true);
             Ok(if quiet {
                 Answer::json(json!({"systemMessage": outcome.text}))
             } else {
                 Answer { wake: Some(outcome.text), json: None }
             })
         }
+        Waited::TooLong => Err(format!(
+            "the audit of {} took longer than {} minutes; its result comes with the next session or push",
+            crate::project::short(&commit),
+            LONGEST.as_secs() / 60
+        )),
         _ => Ok(Answer::default()),
     }
 }

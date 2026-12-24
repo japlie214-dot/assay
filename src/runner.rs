@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const LOOK_AGAIN: Duration = Duration::from_millis(400);
+/// So many looks, half a minute, before a runner that does not appear is started again.
+const SLOW_START: u32 = 75;
 
 fn runner_lock(name: &str) -> std::path::PathBuf {
     dir_of(name).join("runner.lock")
@@ -125,7 +127,7 @@ fn spawn(words: &[&str]) -> std::io::Result<std::process::Child> {
 
 /// Without this the runner inherits the pipes of the hook, and Claude Code waits for them to close.
 #[cfg(windows)]
-fn keep_own_handles() {
+pub fn keep_own_handles() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
@@ -235,7 +237,7 @@ fn one(name: &str, dir: &Path, rules: &mut Rules) -> Result<(), String> {
         },
         (Some(project), Some(masker)) => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audit::perform(project, &group, masker, &config)))
-                .unwrap_or_else(|_| broken("Assay itself failed; `assay doctor` shows more".into()))
+                .unwrap_or_else(|_| broken(crate::runnable("Assay itself failed; `assay doctor` shows more")))
         }
         (None, _) => broken(format!("the folder {} is gone", newest.folder)),
         (_, None) => broken("the rules that hide credentials could not be loaded".into()),
@@ -289,10 +291,13 @@ pub fn wait(project: &Project, commit: &str, longest: Duration) -> Result<Waited
         }
         // Read first, looked at second: a runner that has just ended has written its result.
         idle = if is_running(&project.name) { 0 } else { idle + 1 };
-        if idle >= 5 {
+        // Still waiting for its turn: the runner may only be slow to start. With a swarm at work it once
+        // took 15 seconds, and "no audit took place" was said of audits that came a moment later.
+        let is_waiting = state.wanted.iter().any(|w| w.commit == commit);
+        if idle >= if is_waiting { SLOW_START } else { 5 } {
             idle = 0;
             restarts += 1;
-            if restarts > 2 || !state.wanted.iter().any(|w| w.commit == commit) {
+            if restarts > 2 || !is_waiting {
                 let text = format!(
                     "No audit took place for {}: the audit stopped halfway. Push is open, but nobody has checked this commit.",
                     crate::project::short(commit)
@@ -324,9 +329,29 @@ pub fn wait(project: &Project, commit: &str, longest: Duration) -> Result<Waited
     Ok(Waited::TooLong)
 }
 
+/// Forgets the pushes that `commit` settles: those of the commits it holds, and those of commits that
+/// are on no branch any more, because a repair replaced them. True when there was one.
+pub fn no_longer_awaited(project: &Project, commit: &str) -> Result<bool, String> {
+    let repo = &project.repo;
+    let is_settled = |c: &String| {
+        repo.is_ancestor(c, commit) || repo.git(&["branch", "--all", "--contains", c]).map_or(true, |b| b.is_empty())
+    };
+    // Nearly always empty, and then nothing is written.
+    let settled: Vec<String> = State::read(&project.dir())?.push_waits.into_iter().filter(is_settled).collect();
+    if settled.is_empty() {
+        return Ok(false);
+    }
+    State::change(&project.dir(), |s| s.push_waits.retain(|c| !settled.contains(c)))?;
+    Ok(true)
+}
+
 /// Takes the result for telling it: true for the first who asks.
 pub fn claim(dir: &Path, commit: &str) -> Result<bool, String> {
     State::change(dir, |s| {
+        // The hook has waited so long for the state that nobody listens any more: leave it to the next.
+        if crate::memb::is_too_late() {
+            return false;
+        }
         s.outcomes
             .iter_mut()
             .rev()
