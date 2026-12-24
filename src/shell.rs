@@ -42,10 +42,10 @@ pub fn steps(command: &str, is_powershell: bool) -> Vec<Step> {
 
 fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8, is_powershell: bool) {
     let mut dir = start;
-    for words in segments(command, is_powershell) {
+    for Segment { words, inner } in segments(command, is_powershell) {
         // What runs inside a text: `echo "done: $(git push)"`.
-        for inner in words.iter().flat_map(|w| substitutions(w)).filter(|_| depth < 3) {
-            read(inner, dir.clone(), found, depth + 1, is_powershell);
+        for text in inner.iter().filter(|_| depth < 3) {
+            read(text, dir.clone(), found, depth + 1, is_powershell);
         }
         let Some((mut program, mut rest)) = program(&words) else {
             continue;
@@ -166,22 +166,16 @@ fn bare(word: &String) -> String {
     program(std::slice::from_ref(word)).map(|(name, _)| name).unwrap_or_default()
 }
 
-/// The commands in `$( )` within a text.
-fn substitutions(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("$(") {
-        rest = &rest[at + 2..];
-        let mut open = 1;
-        let end = rest.char_indices().find(|(_, c)| {
-            open += i32::from(*c == '(') - i32::from(*c == ')');
-            open == 0
-        });
-        let end = end.map_or(rest.len(), |(i, _)| i);
-        out.push(&rest[..end]);
-        rest = &rest[end..];
-    }
-    out
+/// The command that begins at `from` within a text in quotes, up to its closing bracket or backtick.
+fn substitution(chars: &[char], from: usize, close: char) -> String {
+    let mut open = 1;
+    chars[from..]
+        .iter()
+        .take_while(|c| {
+            open += i32::from(close == ')' && **c == '(') - i32::from(**c == close);
+            open > 0
+        })
+        .collect()
 }
 
 /// The program's bare name in small letters, and the words after it.
@@ -200,7 +194,8 @@ fn program(words: &[String]) -> Option<(String, &[String])> {
 /// The programs a command runs, by bare name, with their words. Shells are looked into.
 pub fn programs(command: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    for words in segments(command, false) {
+    // Which shell it was is not known here; only PowerShell writes a quote like this.
+    for Segment { words, .. } in segments(command, command.contains("`\"")) {
         if let Some((name, rest)) = program(&words) {
             out.push((name, rest.to_vec()));
         }
@@ -208,11 +203,18 @@ pub fn programs(command: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// The simple commands in a line, each as its words, quotes removed.
-fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
+/// A simple command: its words, quotes removed, and the commands that run inside its texts.
+struct Segment {
+    words: Vec<String>,
+    inner: Vec<String>,
+}
+
+/// The simple commands in a line.
+fn segments(command: &str, is_powershell: bool) -> Vec<Segment> {
     let text = without_documents(command);
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
+    let mut inner = Vec::new();
     let mut in_word = false;
     let mut quote = None;
     let mut i = 0;
@@ -228,7 +230,7 @@ fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
         () => {
             end_word!();
             if !words.is_empty() {
-                out.push(std::mem::take(&mut words));
+                out.push(Segment { words: std::mem::take(&mut words), inner: std::mem::take(&mut inner) });
             }
         };
     }
@@ -238,9 +240,18 @@ fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
         if let Some(q) = quote {
             if c == q {
                 quote = None;
-            } else if q == '"' && (c == '`' || (c == '\\' && !is_powershell)) && next == Some('"') {
-                word.push('"');
+            } else if q == '"'
+                && next.is_some_and(|n| if is_powershell { c == '`' } else { c == '\\' && "\"\\`$".contains(n) })
+            {
+                word.push(next.unwrap_or_default());
                 i += 1;
+            } else if q == '"' && ((c == '$' && next == Some('(')) || (c == '`' && !is_powershell)) {
+                let (from, close) = if c == '$' { (i + 2, ')') } else { (i + 1, '`') };
+                let text = substitution(&chars, from, close);
+                let end = (from + text.chars().count()).min(chars.len() - 1);
+                word.extend(&chars[i..=end]);
+                inner.push(text);
+                i = end;
             } else {
                 word.push(c);
             }
@@ -250,11 +261,11 @@ fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
                     quote = Some(c);
                     in_word = true;
                 }
-                '\\' | '`' if matches!(next, Some('\n' | '\r')) => {
+                '\\' | '`' if matches!(next, Some('\n' | '\r')) && (c == '`' || !is_powershell) => {
                     i += if next == Some('\r') && chars.get(i + 2) == Some(&'\n') { 2 } else { 1 };
                     end_word!();
                 }
-                '\\' if !is_powershell && matches!(next, Some(' ' | '"' | '\'' | '|' | ';' | '&')) => {
+                '\\' if !is_powershell && matches!(next, Some(' ' | '"' | '\'' | '|' | ';' | '&' | '\\' | '`')) => {
                     word.push(next.unwrap_or_default());
                     in_word = true;
                     i += 1;
@@ -297,7 +308,7 @@ fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
         words.push(word);
     }
     if !words.is_empty() {
-        out.push(words);
+        out.push(Segment { words, inner });
     }
     out
 }
@@ -311,8 +322,10 @@ fn without_documents(command: &str) -> String {
     while let Some(line) = lines.get(at) {
         at += 1;
         let text = line.trim_end();
+        let comment = comment_at(line);
         let close = if text.ends_with("@'") { Some("'@") } else { text.ends_with("@\"").then_some("\"@") };
         if let Some(close) = close
+            && comment == line.len()
             && let Some(end) = lines[at..].iter().position(|l| l.starts_with(close))
         {
             out.push_str(&text[..text.len() - 2]);
@@ -324,9 +337,12 @@ fn without_documents(command: &str) -> String {
         }
         out.push_str(line);
         out.push('\n');
-        if let Some(tag) = document_tag(line)
-            && let Some(end) = lines[at..].iter().position(|l| l.trim() == tag)
-        {
+        // The first `<<` may stand in a text, and then its document has no end.
+        let end = line[..comment]
+            .match_indices("<<")
+            .filter_map(|(i, _)| document_tag(&line[i + 2..]))
+            .find_map(|tag| lines[at..].iter().position(|l| l.trim() == tag));
+        if let Some(end) = end {
             let before: Vec<String> =
                 line.split("<<").next().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
             if program(&before).is_some_and(|(name, _)| SHELLS.contains(&name.as_str())) {
@@ -339,9 +355,25 @@ fn without_documents(command: &str) -> String {
     out
 }
 
-fn document_tag(line: &str) -> Option<String> {
-    let at = line.find("<<")?;
-    let rest = &line[at + 2..];
+/// Where a comment begins in a line, or its end.
+fn comment_at(line: &str) -> usize {
+    let mut quote = None;
+    let mut before = ' ';
+    for (at, c) in line.char_indices() {
+        match quote {
+            Some(q) if q == c && before != '\\' => quote = None,
+            Some(_) => {}
+            None if before == '\\' || before == '`' => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '#' && (before.is_whitespace() || ";&|()".contains(before)) => return at,
+            None => {}
+        }
+        before = c;
+    }
+    line.len()
+}
+
+fn document_tag(rest: &str) -> Option<String> {
     if rest.starts_with('<') {
         return None;
     }
@@ -387,6 +419,14 @@ mod tests {
             "bash <<'EOF'\ngit push\nEOF",
             "echo 'see a<<b'\ngit push",
             "echo $((1<<x))\ngit push",
+            "echo b # cat <<EOF\ngit push\nEOF",
+            "echo 'a<<b' && cat <<EOF\nit's\nEOF\ngit push",
+            "echo a\\\\; git push",
+            "echo a\\\\ && git push",
+            "echo \"a\\\\\"; git push",
+            "echo \"`date`\"; git push",
+            "echo \"done: `git push`\"",
+            "echo \"$(date \"+%H\")\"; git push",
             "powershell -NoProfile -Command \"git push\"",
             "cmd /c git push",
             "if true; then git push; fi",
@@ -406,6 +446,10 @@ mod tests {
         let acts = |c: &str| steps(c, true).into_iter().map(|s| s.act).collect::<Vec<_>>();
         assert_eq!(acts("cd \"C:\\x\\\"; git push"), [push(&[])]);
         assert_eq!(acts("echo `\"; git push"), [push(&[])]);
+        assert_eq!(acts("echo a\\\\; git push"), [push(&[])]);
+        assert_eq!(acts("echo a\\\ngit push"), [push(&[])]);
+        assert_eq!(acts("echo \"$(git push)\""), [push(&[])]);
+        assert_eq!(acts("echo \"run `$(git push) or ``git push``\""), []);
         assert_eq!(acts("<# it's off:\ngit push #>\ngit status"), []);
         assert_eq!(acts("git push `\n  origin"), [push(&["origin"])]);
         assert_eq!(acts("Copy-Item a \"C:\\tmp\\\"; git commit -m \"Rules (allow) and assay\""), [Act::Commit]);
@@ -417,6 +461,10 @@ mod tests {
             "echo 'git push'",
             "echo \"then git push\"",
             "grep -rn 'git push' .",
+            "echo '$(git push)'",
+            "echo '`git push`'",
+            "echo \"run \\`git push\\` or \\$(git push)\"",
+            "echo a\\; git push",
             "git stash push",
             "git log # git push",
             "cat > x.md <<'EOF'\ngit push\nEOF",
