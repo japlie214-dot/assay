@@ -45,7 +45,7 @@ pub fn before(event: &Event) -> Result<Answer, String> {
     }
     let mut commits_first = false;
     let mut unchecked = None;
-    for step in shell::steps(command) {
+    for step in shell::steps(command, event.text("tool_name") == "PowerShell") {
         if step.act == Act::Allow {
             return Ok(deny("Only the user can let a commit through without a pass. Give them the command to type here themselves with `! ` in front, and say what is still open.".into()));
         }

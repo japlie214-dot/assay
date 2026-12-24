@@ -286,6 +286,11 @@ fn allow(words: &[&str]) -> Result<i32, String> {
     if reason.len() < 3 {
         return Err("give a reason that you will still understand next month".into());
     }
+    // The gate knows this command by its name, so a copy with another name may not give it.
+    let name = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|n| n.to_ascii_lowercase()));
+    if name.is_none_or(|n| n != "assay") {
+        return Err("a commit can only be let through by the program named assay".into());
+    }
     let project = here()?;
     let commit = project.repo.commit(commit)?;
     let repo = &project.repo;

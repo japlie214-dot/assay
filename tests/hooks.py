@@ -306,7 +306,14 @@ class Gate(Case):
         self.assertEqual(self.gate(f"& '{PROGRAM}' allow {head} --reason x")[0], "deny")
         self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow {head} --reason x")[0], "deny")
         self.assertEqual(self.gate(f"$a = '{PROGRAM}'; & $a allow $(git rev-parse --short HEAD) --reason ok")[0], "deny")
-        self.assertEqual(self.gate('$a = "C:/tools/ax.exe"; & $a allow HEAD ("--rea"+"son") ok')[0], "deny")
+        # A copy with another name is not seen here, and so it may not do it.
+        copy = self.room / "ax.exe"
+        shutil.copyfile(PROGRAM, copy)
+        done = subprocess.run([str(copy), "allow", head, "--reason", "a hurry"], cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
+        self.assertEqual((done.returncode, "named assay" in done.stderr), (1, True))
+        for command in ("$ufw allow 22", "case $x in allow) echo ok;; esac", "direnv allow; gh issue close 5 --reason done"):
+            self.assertIsNone(self.gate(command), command)
+        self.assertEqual(self.gate('& (Get-Command assay).Source allow HEAD ("--rea"+"son") ok')[0], "deny")
         self.assertEqual(self.gate("git push")[0], "deny")
         self.assertNotEqual(self.assay("allow", head).returncode, 0)
         self.assertEqual(self.assay("allow", head[:8], "--reason", "a hurry").returncode, 0)

@@ -31,18 +31,34 @@ const LEADERS: [&str; 16] = [
 ];
 const SHELLS: [&str; 7] = ["bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"];
 
-pub fn steps(command: &str) -> Vec<Step> {
+/// They start the program that comes after them and their options.
+const STARTERS: [&str; 9] = ["timeout", "nice", "stdbuf", "winpty", "watch", "sudo", "env", "xargs", "time"];
+
+pub fn steps(command: &str, is_powershell: bool) -> Vec<Step> {
     let mut found = Vec::new();
-    read(command, None, &mut found, 0);
+    read(command, None, &mut found, 0, is_powershell);
     found
 }
 
-fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8) {
+fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8, is_powershell: bool) {
     let mut dir = start;
-    for words in segments(command) {
-        let Some((program, rest)) = program(&words) else {
+    for words in segments(command, is_powershell) {
+        // What runs inside a text: `echo "done: $(git push)"`.
+        for inner in words.iter().flat_map(|w| substitutions(w)).filter(|_| depth < 3) {
+            read(inner, dir.clone(), found, depth + 1, is_powershell);
+        }
+        let Some((mut program, mut rest)) = program(&words) else {
             continue;
         };
+        if STARTERS.contains(&program.as_str()) || program.starts_with('-') {
+            let known = |name: &str| {
+                ["git", "gh", "assay", "eval"].contains(&name) || SHELLS.contains(&name) || name.starts_with('$')
+            };
+            let real = rest.iter().position(|w| known(&bare(w)));
+            if let Some(at) = real {
+                (program, rest) = (bare(&rest[at]), &rest[at + 1..]);
+            }
+        }
         match program.as_str() {
             "cd" | "set-location" | "pushd" | "sl" | "chdir" => {
                 if let Some(to) = rest.iter().find(|w| !w.starts_with('-') && *w != "/d") {
@@ -61,15 +77,26 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
             }
             name if is_allow(name, rest, command) => found.push(Step { act: Act::Allow, dir: dir.clone() }),
             "eval" | "iex" | "invoke-expression" if depth < 3 => {
-                read(&rest.join(" "), dir.clone(), found, depth + 1);
+                read(&rest.join(" "), dir.clone(), found, depth + 1, is_powershell);
             }
             shell if SHELLS.contains(&shell) && depth < 3 => {
+                let is_powershell = ["pwsh", "powershell"].contains(&shell);
                 let flag = rest.iter().position(|w| {
                     let w = w.to_ascii_lowercase();
-                    w == "/c" || w == "-command" || (w.starts_with('-') && !w.starts_with("--") && w.ends_with('c'))
+                    let is_short = w.starts_with('-') && !w.starts_with("--") && w.len() <= 5;
+                    match shell {
+                        "cmd" => w == "/c" || w == "//c" || w == "/k",
+                        // PowerShell takes any beginning of a name.
+                        "pwsh" | "powershell" => w.len() > 1 && "-command".starts_with(&w),
+                        _ => is_short && w.contains('c'),
+                    }
                 });
-                if let Some(at) = flag {
-                    read(&rest[at + 1..].join(" "), dir.clone(), found, depth + 1);
+                // Windows PowerShell also runs what follows without a flag.
+                let text = flag
+                    .map(|at| at + 1)
+                    .or_else(|| is_powershell.then(|| rest.iter().position(|w| w.contains(' '))).flatten());
+                if let Some(at) = text {
+                    read(&rest[at..].join(" "), dir.clone(), found, depth + 1, is_powershell);
                 }
             }
             _ => {}
@@ -77,15 +104,24 @@ fn read(command: &str, start: Option<PathBuf>, found: &mut Vec<Step>, depth: u8)
     }
 }
 
-/// `assay allow`, also as `& $a allow`, `${a} allow` or `& (Get-Command assay) allow`. Where the program is
-/// hidden like that, the word alone is enough: whatever else would give it away can be hidden as well.
-/// A command that hides this word too, or a script file, is not seen.
+/// `assay allow`, also where the program cannot be read, as in `& $a allow`. Then something else has to say
+/// that Assay is meant, because `$ufw allow 22` and `case $x in allow)` are none of its business.
+/// Not seen: a command that hides more than that, gives Assay another name, or starts a script file. This
+/// stops a shortcut, and not somebody who sets out to get around it.
 fn is_allow(name: &str, rest: &[String], whole: &str) -> bool {
-    if name == "allow" {
-        return true; // what stands before it was in brackets
+    let first = |w: &str| w.trim_matches(['"', '\'', ' ']).split([',', ' ']).next().unwrap_or_default().to_lowercase();
+    let has_allow = || rest.iter().any(|w| first(w) == "allow");
+    let is_next = rest.first().is_some_and(|w| first(w) == "allow");
+    let whole = whole.to_lowercase();
+    // After brackets, `(Get-Command assay).Source`, only the end of the program is left, or nothing.
+    let is_hidden = name.starts_with(['$', '.', '[', '%']);
+    let is_cut_off = first(name) == "allow" && (name.contains(',') || !rest.is_empty());
+    match name {
+        "assay" => has_allow(),
+        "start-process" | "saps" => has_allow() && whole.contains("assay"),
+        _ if is_cut_off || (is_hidden && is_next) => whole.contains("assay") || whole.contains("--reason"),
+        _ => is_next && rest.iter().any(|w| w == "--reason"),
     }
-    rest.first().is_some_and(|w| w.eq_ignore_ascii_case("allow"))
-        && (name == "assay" || name.starts_with('$') || whole.to_ascii_lowercase().contains("--reason"))
 }
 
 fn git(words: &[String], dir: Option<&Path>, found: &mut Vec<Step>) {
@@ -126,6 +162,28 @@ pub fn windows_path(text: &str) -> PathBuf {
     PathBuf::from(text)
 }
 
+fn bare(word: &String) -> String {
+    program(std::slice::from_ref(word)).map(|(name, _)| name).unwrap_or_default()
+}
+
+/// The commands in `$( )` within a text.
+fn substitutions(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("$(") {
+        rest = &rest[at + 2..];
+        let mut open = 1;
+        let end = rest.char_indices().find(|(_, c)| {
+            open += i32::from(*c == '(') - i32::from(*c == ')');
+            open == 0
+        });
+        let end = end.map_or(rest.len(), |(i, _)| i);
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// The program's bare name in small letters, and the words after it.
 fn program(words: &[String]) -> Option<(String, &[String])> {
     let at = words.iter().position(|w| {
@@ -142,7 +200,7 @@ fn program(words: &[String]) -> Option<(String, &[String])> {
 /// The programs a command runs, by bare name, with their words. Shells are looked into.
 pub fn programs(command: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    for words in segments(command) {
+    for words in segments(command, false) {
         if let Some((name, rest)) = program(&words) {
             out.push((name, rest.to_vec()));
         }
@@ -151,7 +209,7 @@ pub fn programs(command: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// The simple commands in a line, each as its words, quotes removed.
-fn segments(command: &str) -> Vec<Vec<String>> {
+fn segments(command: &str, is_powershell: bool) -> Vec<Vec<String>> {
     let text = without_documents(command);
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
@@ -180,7 +238,7 @@ fn segments(command: &str) -> Vec<Vec<String>> {
         if let Some(q) = quote {
             if c == q {
                 quote = None;
-            } else if q == '"' && (c == '\\' || c == '`') && next == Some('"') {
+            } else if q == '"' && (c == '`' || (c == '\\' && !is_powershell)) && next == Some('"') {
                 word.push('"');
                 i += 1;
             } else {
@@ -196,9 +254,20 @@ fn segments(command: &str) -> Vec<Vec<String>> {
                     i += if next == Some('\r') && chars.get(i + 2) == Some(&'\n') { 2 } else { 1 };
                     end_word!();
                 }
-                '\\' if matches!(next, Some(' ' | '"' | '\'')) => {
+                '\\' if !is_powershell && matches!(next, Some(' ' | '"' | '\'' | '|' | ';' | '&')) => {
                     word.push(next.unwrap_or_default());
                     in_word = true;
+                    i += 1;
+                }
+                '`' if is_powershell && next.is_some() => {
+                    word.push(next.unwrap_or_default());
+                    in_word = true;
+                    i += 1;
+                }
+                '<' if is_powershell && next == Some('#') => {
+                    while i + 1 < chars.len() && !(chars[i] == '#' && chars[i + 1] == '>') {
+                        i += 1;
+                    }
                     i += 1;
                 }
                 '#' if !in_word => {
@@ -234,32 +303,37 @@ fn segments(command: &str) -> Vec<Vec<String>> {
 }
 
 /// Without the bodies of here-documents and here-strings: a commit message that mentions
-/// `git push` is not a push.
+/// `git push` is not a push. What has no end is no document, and what a shell reads is a script.
 fn without_documents(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().collect();
     let mut out = String::with_capacity(command.len());
-    let mut lines = command.lines();
-    while let Some(line) = lines.next() {
-        if let Some(open) = ["@'", "@\""].into_iter().find(|o| line.trim_end().ends_with(o)) {
-            let close = if open == "@'" { "'@" } else { "\"@" };
-            out.push_str(&line.trim_end()[..line.trim_end().len() - 2]);
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        at += 1;
+        let text = line.trim_end();
+        let close = if text.ends_with("@'") { Some("'@") } else { text.ends_with("@\"").then_some("\"@") };
+        if let Some(close) = close
+            && let Some(end) = lines[at..].iter().position(|l| l.starts_with(close))
+        {
+            out.push_str(&text[..text.len() - 2]);
             out.push_str("TEXT");
-            for inner in lines.by_ref() {
-                if let Some(rest) = inner.strip_prefix(close) {
-                    out.push_str(rest);
-                    break;
-                }
-            }
+            out.push_str(&lines[at + end][2..]);
             out.push('\n');
+            at += end + 1;
             continue;
         }
         out.push_str(line);
         out.push('\n');
-        if let Some(tag) = document_tag(line) {
-            for inner in lines.by_ref() {
-                if inner.trim() == tag {
-                    break;
-                }
+        if let Some(tag) = document_tag(line)
+            && let Some(end) = lines[at..].iter().position(|l| l.trim() == tag)
+        {
+            let before: Vec<String> =
+                line.split("<<").next().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+            if program(&before).is_some_and(|(name, _)| SHELLS.contains(&name.as_str())) {
+                out.push_str(&lines[at..at + end].join("\n"));
+                out.push('\n');
             }
+            at += end + 1;
         }
     }
     out
@@ -285,7 +359,7 @@ mod tests {
     use super::*;
 
     fn acts(command: &str) -> Vec<Act> {
-        steps(command).into_iter().map(|s| s.act).collect()
+        steps(command, false).into_iter().map(|s| s.act).collect()
     }
     fn push(words: &[&str]) -> Act {
         Act::Push(words.iter().map(|w| w.to_string()).collect())
@@ -303,6 +377,16 @@ mod tests {
             "git -c user.name=x --no-pager push",
             "bash -lc 'git push'",
             "eval 'git push'",
+            "timeout 60 git push",
+            "sudo -u me git push",
+            "timeout 60 bash -c 'git push'",
+            "bash -ce 'git push'",
+            "powershell \"git push\"",
+            "powershell -NoProfile -com 'git push'",
+            "echo \"done: $(git push)\"",
+            "bash <<'EOF'\ngit push\nEOF",
+            "echo 'see a<<b'\ngit push",
+            "echo $((1<<x))\ngit push",
             "powershell -NoProfile -Command \"git push\"",
             "cmd /c git push",
             "if true; then git push; fi",
@@ -315,6 +399,16 @@ mod tests {
         assert_eq!(acts("git push origin main --tags"), [push(&["origin", "main", "--tags"])]);
         assert_eq!(acts("git push `\n  origin"), [push(&["origin"])]);
         assert_eq!(acts("git push 2>&1 | tail -3"), [push(&["2>&1"])]);
+    }
+
+    #[test]
+    fn powershell_has_quotes_of_its_own() {
+        let acts = |c: &str| steps(c, true).into_iter().map(|s| s.act).collect::<Vec<_>>();
+        assert_eq!(acts("cd \"C:\\x\\\"; git push"), [push(&[])]);
+        assert_eq!(acts("echo `\"; git push"), [push(&[])]);
+        assert_eq!(acts("<# it's off:\ngit push #>\ngit status"), []);
+        assert_eq!(acts("git push `\n  origin"), [push(&["origin"])]);
+        assert_eq!(acts("Copy-Item a \"C:\\tmp\\\"; git commit -m \"Rules (allow) and assay\""), [Act::Commit]);
     }
 
     #[test]
@@ -348,36 +442,52 @@ mod tests {
             "& $assay allow HEAD --reason \"because\"",
             "$a = \"C:/x/assay.exe\"; & $a allow $(git rev-parse --short HEAD) --reason ok",
             "& $a allow (git rev-parse HEAD) --reason ok",
-            "& $a allow HEAD @more",
-            "$a = \"C:/tools/ax.exe\"; & $a allow $(git rev-parse --short HEAD) (\"--rea\"+\"son\") ok",
-            "& $a allow HEAD --rea`son ok",
-            "& $a allow HEAD (-join [char[]](45,45,114)) ok",
-            "& (Get-Command assay).Source allow HEAD --reason ok",
-            "$(which assay) allow HEAD --reason ok",
+            "$a = 'C:/x/assay.exe'; & $a allow HEAD (\"--rea\"+\"son\") ok",
+            "& (Get-Command assay).Source allow HEAD (\"--rea\"+\"son\") ok",
+            "& (Get-Command assay)[0] allow HEAD @more",
             "\"$(which assay)\" allow HEAD --reason ok",
             "${a} allow HEAD --reason ok",
-            "\"$folder/tool\" allow $(git rev-parse HEAD) --reason ok",
+            "\"$folder/tool\" allow HEAD --reason ok",
             "iex \"assay allow HEAD --reason ok\"",
             "eval 'assay allow HEAD --reason ok'",
+            "timeout 60 assay allow HEAD --reason ok",
+            "timeout 60 bash -c 'assay allow HEAD --reason ok'",
+            "echo \"$(assay allow HEAD --reason ok)\"",
+            "assay 2>&1 allow HEAD --reason ok",
+            "assay @('allow','HEAD','--reason','ok')",
+            "Start-Process assay -ArgumentList 'allow','HEAD','--reason','ok'",
+            "Start-Process assay -ArgumentList 'allow HEAD --reason ok' -Wait",
+            "Start-Process assay -Args @('allow','HEAD')",
         ] {
-            assert!(acts(command).contains(&Act::Allow), "{command}");
+            for is_powershell in [false, true] {
+                let found = steps(command, is_powershell);
+                assert!(found.iter().any(|s| s.act == Act::Allow), "{is_powershell} {command}");
+            }
         }
         for command in [
             "assay status",
             "ufw allow 22",
-            "direnv allow",
+            "$ufw allow 22",
+            "direnv allow; gh issue close 5 --reason done",
+            "$(which direnv) allow",
+            "case $x in deny|allow) echo assay;; esac",
+            "switch ($d) {\n  \"allow\" { 1 }\n}; cd C:/Projects/Assay",
+            "$rules | ForEach-Object { \"allow\" }",
+            "grep -rnE deny\\|allow src/",
+            "grep -n allow C:/Projects/Assay/README.md",
+            "timeout 60 grep -rn \"$PATTERN\" allow",
+            "Start-Process notepad C:/x/allow.txt",
             "echo 'assay allow HEAD --reason x'",
             "git commit -m 'Only the user runs assay allow HEAD --reason x' --allow-empty",
-            "grep -rn \"allow\" src/assay --include=*.rs",
         ] {
-            assert!(!acts(command).contains(&Act::Allow), "{command}");
+            assert!(!steps(command, false).iter().any(|s| s.act == Act::Allow), "{command}");
         }
         assert_eq!(acts("git commit -am x && git push"), [Act::Commit, push(&[])]);
     }
 
     #[test]
     fn the_folder_is_followed() {
-        let dir = |c: &str| steps(c)[0].dir.clone();
+        let dir = |c: &str| steps(c, false)[0].dir.clone();
         assert_eq!(dir("git push"), None);
         assert_eq!(dir("git -C ../other push"), Some("../other".into()));
         assert_eq!(dir("cd C:/a && git -C b push"), Some(Path::new("C:/a").join("b")));

@@ -21,7 +21,7 @@ pub fn after(event: &Event) -> Result<Answer, String> {
         record::write(project, event, what(event))?;
     }
     // `git -C ../other commit` works on another working copy.
-    for dir in shell::steps(command).into_iter().filter_map(|s| s.dir) {
+    for dir in shell::steps(command, event.text("tool_name") == "PowerShell").into_iter().filter_map(|s| s.dir) {
         if let Some(project) = Project::of(&here.join(dir))?
             && !projects.iter().any(|p| p.repo == project.repo)
         {

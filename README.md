@@ -26,7 +26,7 @@ Two things make audits much better, and Claude drafts both when you ask:
 - Now and then one question from Claude, in plain words. Claude repairs what an audit finds by itself, for as many as five rounds. You are asked when the same problem survives two repairs, when Claude and the auditor disagree twice, or when the fifth round fails too.
 - `git push` from your own terminal always works. Assay is a safety net, not a lock.
 
-To let a commit through as it is, type `! assay allow <commit> --reason "..."` in the chat (Claude gives you the line with the full path). An agent that tries is refused. Assay reads the command for that, so it stops a shortcut, not somebody who sets out to get around it.
+To let a commit through as it is, type `! assay allow <commit> --reason "..."` in the chat (Claude gives you the line with the full path). When an agent writes that command, Assay refuses it. It can only read the text of a command, so this stops a shortcut and not an agent that sets out to get around it.
 
 ## How an audit works
 
