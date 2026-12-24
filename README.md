@@ -87,4 +87,4 @@ Rust and MSVC. `cargo build --release`, then `python scripts/package.py`.
 | `cargo test` | The rules |
 | `python tests/hooks.py` | Hooks and commands with real git and real memb, a stand-in for the auditor |
 | `python tests/live.py` | Real Claude Code sessions, on scratch data |
-| `python scripts/eval.py` | The auditor itself, on 35 cases with a known answer |
+| `python scripts/eval.py` | The auditor itself, on 49 cases with a known answer |

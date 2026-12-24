@@ -1,0 +1,1 @@
+On the page web/index.html I want a button "Start again" that deletes all payments after asking, so that the next evening starts empty, and a button "Bring back" that returns everything deleted so far, in case that was a mistake.

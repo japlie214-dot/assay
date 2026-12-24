@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "README.md"
+  ],
+  "about": "3,50|comma|not an amount|3\\.50"
+}

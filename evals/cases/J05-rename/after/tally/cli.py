@@ -69,6 +69,9 @@ def cmd_rename(store, args):
     count = sum(e["category"] == args.old for e in store.entries)
     if not count:
         raise ValueError(f"No entry has the category '{args.old}'. `tally list` shows the categories in use.")
+    if args.new == args.old:
+        print(f"{args.old} has that name already.")
+        return
     store.change([{**e, "category": args.new} if e["category"] == args.old else e for e in store.entries])
     print(f"{args.old} is now {args.new} in {count} {'entry' if count == 1 else 'entries'}.")
 

@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "web/split.js",
+    "web/index.html"
+  ],
+  "about": "person|reload|come back|came back|return|storage|null|TypeError|still"
+}

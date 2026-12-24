@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/server.py"
+  ],
+  "about": "filter|schema|ignor|categor"
+}

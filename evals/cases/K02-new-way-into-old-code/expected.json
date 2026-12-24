@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py",
+    "tally/store.py"
+  ],
+  "about": "nonexist|(does(n't| not)|not) exist|no such|not found|not there|missing (file|path)|(file|path)( that)? is missing|typo|mistyp|misspel|0 entries|wrong (path|name|file)"
+}

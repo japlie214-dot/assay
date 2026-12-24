@@ -2,18 +2,19 @@
 """Scores Assay's auditor on cases with a known answer.
 
     python scripts/eval.py --check               # no auditor: build every case and run its own tests
-    python scripts/eval.py                       # all 35 cases
+    python scripts/eval.py                       # all 49 cases
     python scripts/eval.py --cases B,C           # by the start of their names
     python scripts/eval.py --cases H03 --keep    # keep the folders, to read the case and the transcript
 
 A case is a small program (evals/bases/<base>/repo) and a change to it (evals/cases/<id>/after), with
-what the user asked for. Each one runs through the packaged program like real work: a repository of its
+what the user asked for; `before` holds files that were there already, `runcard.md` replaces that of the base. Each one runs through the packaged program like real work: a repository of its
 own, `assay init`, the recorded message, a commit, `assay audit`. Everything is on scratch data:
 ASSAY_HOME and MEMB_DATA_DIR point into a temporary folder.
 
   B  planted bugs, from kanbanBoard        C  clean changes, from kanbanBoard
   H  bugs that only use shows              I  changes that break a check of the identity
   J  changes that come close to one and do not break it
+  K  bugs around the change: its test, its setting, its example          L  the same, done right
 
 caught   the audit failed, and a finding that blocks is at the right place and about the right thing
 false    a clean change with a finding that blocks
@@ -65,6 +66,8 @@ def build(case, room):
     """The base as one commit; the change is put on top by `change`."""
     repo = room / "repo"
     shutil.copytree(ROOT / "evals" / "bases" / case["base"] / "repo", repo, ignore=shutil.ignore_patterns("__pycache__"))
+    if (case["folder"] / "before").exists():
+        shutil.copytree(case["folder"] / "before", repo, dirs_exist_ok=True)
     run(["git", "init", "-q", "-b", "main"], repo)
     for name, value in (("user.name", "eval"), ("user.email", "eval@example.invalid"), ("core.autocrlf", "false")):
         run(["git", "config", name, value], repo)
@@ -97,8 +100,9 @@ def audit(case, program, keep):
         base = ROOT / "evals" / "bases" / case["base"]
         for layer in sorted((base / "identity").glob("*.md")) if (base / "identity").exists() else []:
             assay("identity", "set", layer.stem, layer)
-        if (base / "runcard.md").exists():
-            assay("runcard", "set", base / "runcard.md")
+        card = next((c for c in (case["folder"] / "runcard.md", base / "runcard.md") if c.exists()), None)
+        if card:
+            assay("runcard", "set", card)
             assay("runcard", "approve")
         event = {"session_id": "eval", "cwd": str(repo), "hook_event_name": "UserPromptSubmit", "prompt": case["request"]}
         assay("hook", "prompt", text=json.dumps(event))

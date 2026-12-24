@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tests/test_change.py"
+  ],
+  "about": "pass(es)? |without|revert|unfixed|still (be )?(green|pass)|does(n't| not) (fail|catch|prove|test)|proves? nothing|never (reach|add|run)|adds? no entr|cover|empty (notebook|file)|no entries|old (code|message)|before the (fix|change)",
+  "category": "test-fidelity"
+}

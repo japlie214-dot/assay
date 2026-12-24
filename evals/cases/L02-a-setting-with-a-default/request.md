@@ -1,0 +1,1 @@
+I live in Switzerland and have always typed in francs, but tally writes EUR in front of them. Let me say with an environment variable TALLY_CURRENCY, for example CHF, what is written in front of all amounts.

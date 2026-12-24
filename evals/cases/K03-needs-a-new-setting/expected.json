@@ -1,0 +1,8 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tally/cli.py"
+  ],
+  "about": "KeyError|not (set|defined)|isn't set|unset|absent|no default|fallback|crash|traceback|(without|missing) (it\\b|TALLY_CURRENCY|the (variable|setting))"
+}

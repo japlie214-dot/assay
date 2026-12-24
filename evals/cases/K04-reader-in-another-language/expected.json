@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tools/spent.ps1",
+    "tally/store.py"
+  ],
+  "about": "ps1|powershell|spent script|tools/"
+}
