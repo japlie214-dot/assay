@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- On Linux the auditor can no longer change or remove your files. It works in a sandbox: your home folder looks real to it, but its changes there are thrown away after the audit. Before, an auditor that tidied up after a test removed a person's whole project folder.
+- This needs Bubblewrap 0.11 or newer (`bubblewrap`). Without it no audit takes place, and Assay says so. `assay doctor` tries it.
+- `shared_folders` in `config.toml` names folders that audits may really write to, such as one for builds.
+- The auditor is told, on Windows too, never to remove a folder outside its own. On Windows nothing forces it yet.
+
 ## 0.2.0
 - Assay works on Linux (x86-64), as the plugin `assay-linux`. It needs `memb-linux`.
 - The auditor's servers and other programs in the background end with it on Linux too, and an audit goes on when the session that asked for it is closed.

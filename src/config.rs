@@ -27,6 +27,9 @@ pub struct Config {
     pub browser: Vec<String>,
     /// The program of a browser built on Chromium, for that server to use in place of Google Chrome.
     pub browser_path: Option<String>,
+    /// Folders outside the sandbox that audits may really write to, such as one for builds. Linux only.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub shared_folders: Vec<String>,
 }
 
 impl Default for Config {
@@ -43,6 +46,7 @@ impl Default for Config {
             memb: None,
             browser: ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"].map(String::from).into(),
             browser_path: None,
+            shared_folders: Vec::new(),
         }
     }
 }

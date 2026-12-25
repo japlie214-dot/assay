@@ -6,7 +6,7 @@ You work as usual. After each commit an auditor starts in the background: a clea
 
 ## Install
 
-Windows or Linux (x86-64), [memb](https://github.com/japlie214-dot/memberBerries) 0.64.0 or later, and Claude Code.
+Windows or Linux (x86-64), [memb](https://github.com/japlie214-dot/memberBerries) 0.64.0 or later, and Claude Code. On Linux also Bubblewrap 0.11 or later (`sudo apt install bubblewrap`).
 
 ```
 claude plugin marketplace add japlie214-dot/assay
@@ -71,6 +71,7 @@ settle_seconds = 15        # quick commits become one audit
 # claude = "C:/path/to/claude.exe"      # on Linux "/path/to/claude"
 # memb = "C:/path/to/memb.exe"
 # browser_path = "/usr/bin/helium"      # a browser built on Chromium, in place of Google Chrome
+# shared_folders = ["~/.cache/my-builds"]  # Linux: folders that audits may really write to
 # browser = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"]   # the server that drives it
 ```
 
@@ -78,7 +79,11 @@ settle_seconds = 15        # quick commits become one audit
 
 ## Limits
 
-- The auditor has a full shell. The run card tells it what to leave alone; nothing forces it.
+- **Windows:** the auditor has a full shell and your rights. The run card tells it what to leave alone; nothing forces it.
+- **Linux:** the auditor works in a sandbox (Bubblewrap 0.11 or newer, package `bubblewrap`; Ubuntu 24.04 and Debian 12 have an older one). Your home folder looks real to it, but what it changes or removes there is thrown away after the audit. It cannot reach your screen or your other programs, and the rest of the system is read-only. Where the sandbox does not work, no audit takes place, and Assay says so.
+- The sandbox holds back mistakes, not an attacker. The auditor can still read your files, use the network, and reach programs that listen on this computer. It can write to Claude Code's sign-in file, which is renewed at times, and to `shared_folders`.
+- What an audit writes into the home folder is kept in memory until it ends. For large builds name a folder in `shared_folders`.
+- The auditor's browser runs without Chromium's own sandbox on Linux, because it is inside this one.
 - It cannot use a program that needs a real terminal window.
 - A project with `Browser: yes` needs Google Chrome, or another browser built on Chromium. On Linux, Helium, Brave, Edge, Vivaldi and Chromium are found by themselves; for any other, put the full path in `browser_path`. The auditor's browser has an empty profile, never yours. Without it the auditor says that the browser did not start.
 - A push hidden in a script or a git alias is not noticed.

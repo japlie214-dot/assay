@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,7 +64,7 @@ def forget_chats(repo):
 
 
 STAND_IN = r'''
-import json, os, sys, time, pathlib
+import json, os, subprocess, sys, time, pathlib
 plan = json.loads(pathlib.Path(os.environ["STAND_IN"]).read_text(encoding="utf-8"))
 calls = pathlib.Path(os.environ["STAND_IN"]).with_suffix(".calls")
 n = len(calls.read_text().splitlines()) if calls.exists() else 0
@@ -73,6 +74,9 @@ step = plan[min(n, len(plan) - 1)]
 say = lambda e: print(json.dumps(e), flush=True)
 say({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})
 time.sleep(step.get("wait", 0))
+if "do" in step:
+    done = subprocess.run(["bash", "-c", step["do"]], capture_output=True, encoding="utf-8")
+    calls.with_name("done.txt").write_text(done.stdout + done.stderr)
 for i, command in enumerate(step.get("ran", ["python app.py"])):
     say({"type": "assistant", "message": {"usage": {"input_tokens": 5}, "content": [{"type": "tool_use", "id": f"t{i}", "name": "PowerShell", "input": {"command": command}}]}})
     say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "is_error": False}]}})
@@ -97,9 +101,11 @@ class Case(unittest.TestCase):
         self.repo.mkdir()
         self.home = self.room / "home"
         self.home.mkdir()
+        self.stand = self.room / "stand-in"  # the one folder here that an audit may write to
+        self.stand.mkdir()
         (self.room / "memb" / "data").mkdir(parents=True)
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("MEMB_", "ASSAY_"))},
-                    "ASSAY_HOME": str(self.home), "MEMB_DATA_DIR": str(self.room / "memb" / "data"), "STAND_IN": str(self.room / "plan.json")}
+                    "ASSAY_HOME": str(self.home), "MEMB_DATA_DIR": str(self.room / "memb" / "data"), "STAND_IN": str(self.room / "stand-in" / "plan.json")}
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "t")
         self.git("config", "user.email", "t@example.invalid")
@@ -107,17 +113,17 @@ class Case(unittest.TestCase):
 
     def stand_in(self, *steps, settle=0):
         """A program in the auditor's place that gives these verdicts, one for each call."""
-        (self.room / "plan.json").write_text(json.dumps(steps), encoding="utf-8")
-        (self.room / "stand_in.py").write_text(STAND_IN, encoding="utf-8")
+        (self.stand / "plan.json").write_text(json.dumps(steps), encoding="utf-8")
+        (self.stand / "stand_in.py").write_text(STAND_IN, encoding="utf-8")
         # A .cmd cannot take JSON in its arguments, so the stand-in is a tiny program of its own.
         exe = stand_in_exe()
-        env = str(self.room / "stand_in.py").replace("\\", "/")
+        env = str(self.stand / "stand_in.py").replace("\\", "/")
         self.env["STAND_IN_SCRIPT"] = env
         self.env["STAND_IN_PYTHON"] = sys.executable
-        (self.home / "config.toml").write_text(f"claude = '{exe}'\nsettle_seconds = {settle}\n")
+        (self.home / "config.toml").write_text(f"claude = '{exe}'\nsettle_seconds = {settle}\nshared_folders = ['{self.stand}']\n")
 
     def calls(self):
-        file = self.room / "plan.calls"
+        file = self.stand / "plan.calls"
         return [json.loads(l) for l in file.read_text().splitlines()] if file.exists() else []
 
     def git(self, *words):
@@ -682,7 +688,7 @@ class Audit(Case):
         self.assertEqual(p.returncode, 0)
         self.assertNotIn(str(self.repo).lower(), next((self.home / "audits").glob("*/case.md")).read_text(encoding="utf-8").lower())
         self.stand_in({"ran": [f"echo x > {self.repo / 'new.py'}"]})
-        (self.room / "plan.calls").unlink()
+        (self.stand / "plan.calls").unlink()
         self.commit("Two", app="2\n")
 
     def test_amended_message_and_other_branches(self):
@@ -698,6 +704,96 @@ class Audit(Case):
         self.assertEqual(len(self.calls()), 2)
         self.assertIsNone(self.gate("git push origin side"))
         self.assertIsNone(self.gate("git push origin main"))
+
+
+@unittest.skipIf(WINDOWS or Path("/run/assay-sandbox").exists(), "there is no sandbox on Windows, and none inside another")
+class Sandbox(Case):
+    """An auditor does its worst. The person's own folder is a scratch one here."""
+
+    def audit(self, do, config=""):
+        self.person = self.room / "person"
+        (self.person / "Projects" / "mine").mkdir(parents=True)
+        (self.person / "Projects" / "mine" / "work.txt").write_text("years of work")
+        (self.person / ".claude").mkdir()
+        (self.person / ".claude" / ".credentials.json").write_text("signed in")
+        (self.person / ".claude" / "settings.json").write_text("{}")
+        self.stand_in({"do": do})
+        with (self.home / "config.toml").open("a") as f:
+            f.write(f"memb = '{MEMB}'\n")
+        if config:
+            (self.home / "config.toml").write_text(config)
+        self.env |= {"HOME": str(self.person), "DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/0/bus"}
+        self.on()
+        self.commit("One", app="1\n")
+        done = self.assay("audit")
+        said = self.stand / "done.txt"
+        return done, said.read_text() if said.exists() else ""
+
+    def files(self, folder):
+        return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    def test_a_removed_home_folder_is_still_there(self):
+        """What an auditor did on 25 December 2026, and then everything else it can name."""
+        before = self.files(self.repo)
+        done, said = self.audit("cat ~/Projects/mine/work.txt; cd ~ && rm -rf ~/Archive ~/Projects && ls ~/Projects;"
+                                f" rm -rf ~ ~/.[a-z]* {self.repo} {self.home} {self.room}/memb /etc/hostname; echo left: $(ls ~)")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("years of work", said, "it can read what is there")
+        self.assertIn("cannot access", said, "it was really removed in there, or this test proves nothing")
+        self.assertIn("left:\n", said)
+        self.assertEqual(self.files(self.person), {"Projects/mine/work.txt": b"years of work", ".claude/.credentials.json": b"signed in", ".claude/settings.json": b"{}"})
+        after = self.files(self.repo)
+        self.assertEqual((after.keys() >= before.keys(), after["app.py"]), (True, b"1\n"))
+        self.assertTrue(self.state()["outcomes"], "what Assay keeps is still there")
+
+    def test_what_it_may_write_and_what_it_may_not_reach(self):
+        other = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        outside = Path(tempfile.mkdtemp(prefix="assay-outside-"))
+        self.addCleanup(clean, outside)
+        done, said = self.audit(f"echo renewed > ~/.claude/.credentials.json; echo x > {self.stand}/built; echo x > new.txt && echo x > $TMPDIR/new.txt && echo writes;"
+                                f" kill -9 {other.pid}; ls {outside} /run/user/*/bus; env | grep -c -e ^DISPLAY= -e ^DBUS_; (setsid sleep 301 >/dev/null 2>&1 &) ; touch /usr/x")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("writes", said)
+        self.assertEqual((self.person / ".claude" / ".credentials.json").read_text(), "renewed\n", "a lost renewal would sign the person out")
+        self.assertTrue((self.stand / "built").exists())
+        self.assertIsNone(other.poll(), "somebody else's program goes on")
+        self.assertIn("\n0\n", said, "the way to the desktop is closed")
+        self.assertEqual(said.count("No such file"), 2, said)
+        self.assertIn("Read-only", said)
+        self.assertEqual(subprocess.run(["pgrep", "-fx", "sleep 301"], capture_output=True).stdout, b"", "nothing goes on after the audit")
+
+    def test_without_it_nobody_looks(self):
+        """No bwrap, one that is too old, one that protects nothing, and a shared folder that would undo it all."""
+        self.stand_in({})
+        self.on()
+        self.commit("One", app="1\n")
+        git = shutil.which("git")
+        config = (self.home / "config.toml").read_text()
+        wrong = {}
+        for name, bwrap, expected in [("none", None, "Install Bubblewrap"), ("old", "echo 'bwrap: Unknown option --overlay-src' >&2; exit 1", "shows an older one"),
+                                      ("open", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"', "does not protect")]:
+            tools = self.room / name
+            tools.mkdir()
+            for tool in ("sh", "sleep"):
+                (tools / tool).symlink_to(shutil.which(tool))
+            (tools / "git").symlink_to(git)
+            if bwrap:
+                (tools / "bwrap").write_text(f"#!/bin/sh\n{bwrap}\n")
+                (tools / "bwrap").chmod(0o755)
+            wrong[name] = (str(tools), expected)
+        with ThreadPoolExecutor() as pool:  # each takes some seconds
+            for name, done in zip(wrong, pool.map(lambda w: self.assay("doctor", env={"PATH": w[0]}), wrong.values())):
+                self.assertRegex(done.stdout, f"FAIL  sandbox: .*{wrong[name][1]}")
+        for path, expected in (wrong["none"], wrong["open"]):
+            done = self.assay("audit", env={"PATH": path})
+            self.assertEqual((done.returncode, expected in done.stdout), (3, True), done.stdout + done.stderr)
+        (self.home / "config.toml").write_text(config.replace(str(self.stand), str(Path.home())))
+        self.assertIn("holds your own home folder", self.assay("audit").stdout)
+        self.assertFalse([c for c in self.calls() if c["args"][0] == "-p"], "no auditor was started")
+        self.assertEqual(list(Path.home().glob(".assay-probe-*")), [])
+        self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
 
 
 class Saved(Case):

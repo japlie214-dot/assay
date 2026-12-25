@@ -8,7 +8,7 @@ use crate::memb::{self, Memb, Node};
 use crate::project::{self, Project, Repo, plain, short};
 use crate::runner::{self, Waited};
 use crate::state::{EMPTY_TREE, End, Kind, MAX_ROUNDS, State};
-use crate::{auditor, loaded, mask, record, stats};
+use crate::{auditor, loaded, mask, record, sandbox, stats};
 use serde_json::json;
 use std::time::Duration;
 
@@ -527,6 +527,11 @@ fn doctor() -> Result<i32, String> {
         None => {
             println!("info  browser: Google Chrome, where it is installed; `browser_path` in config.toml names another")
         }
+    }
+    match sandbox::check(&config) {
+        Ok(None) => println!("info  sandbox: there is none on Windows; the auditor has only its instructions"),
+        Ok(Some(text)) => say("sandbox", Ok(text)),
+        Err(why) => say("sandbox", Err(why)),
     }
     let claude = auditor::program(&config)
         .ok_or_else(|| "Claude Code was not found; set `claude` in config.toml to its full path".to_owned());

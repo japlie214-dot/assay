@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::files;
-use crate::project::quiet;
+use crate::sandbox;
 use crate::verdict::{Ran, SCHEMA};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -22,6 +22,7 @@ pub struct Job<'a> {
     pub prompt_file: &'a Path,
     pub work: &'a Path,
     pub temp: &'a Path,
+    pub source: &'a Path,
     pub browser: bool,
     pub config: &'a Config,
 }
@@ -94,7 +95,10 @@ fn arguments(job: &Job) -> Vec<String> {
         // Not with --safe-mode: that also removes a server given on purpose.
         let path = browser(job.config);
         let path = path.iter().flat_map(|p| ["--executable-path", p]).map(String::from);
-        let server: Vec<String> = job.config.browser.iter().cloned().chain(path).collect();
+        // Chromium cannot make a sandbox of its own inside ours; outside Windows it is in ours.
+        let ours = !cfg!(windows) && job.config.browser == Config::default().browser;
+        let bare = ours.then(|| "--no-sandbox".to_owned());
+        let server: Vec<String> = job.config.browser.iter().cloned().chain(path).chain(bare).collect();
         let mut server = server.iter();
         let command = server.next().cloned().unwrap_or_default();
         let rest: Vec<&String> = server.collect();
@@ -169,7 +173,14 @@ pub fn run(job: &Job) -> Report {
             Some(Trouble::Broken("Claude Code was not found. Set `claude` in config.toml to its full path".into()));
         return report;
     };
-    let mut command = quiet(program);
+    let needs = sandbox::Needs { work: job.work, temp: job.temp, source: job.source };
+    let mut command = match sandbox::command(&program, job.config, &needs) {
+        Ok(command) => command,
+        Err(why) => {
+            report.trouble = Some(Trouble::Broken(why));
+            return report;
+        }
+    };
     command
         .args(arguments(job))
         .current_dir(job.work)
@@ -469,7 +480,15 @@ mod tests {
     fn job(browser: bool) -> Vec<String> {
         let config = Config::default();
         let here = Path::new("x");
-        arguments(&Job { message: "go", prompt_file: here, work: here, temp: here, browser, config: &config })
+        arguments(&Job {
+            message: "go",
+            prompt_file: here,
+            work: here,
+            temp: here,
+            source: here,
+            browser,
+            config: &config,
+        })
     }
 
     #[test]
@@ -497,10 +516,11 @@ mod tests {
             prompt_file: here,
             work: here,
             temp: here,
+            source: here,
             browser: true,
             config: &config,
         });
-        assert!(args.iter().any(|a| a.contains(r#""--isolated","--executable-path","/usr/bin/helium"]"#)), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(r#""--isolated","--executable-path","/usr/bin/helium""#)), "{args:?}");
         // A server of the person's own gets nothing that they did not ask for.
         let own: Config = toml::from_str("browser = ['other']").unwrap();
         assert_eq!(browser(&own), None);
