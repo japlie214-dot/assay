@@ -17,6 +17,7 @@ mod project;
 mod record;
 mod recorder;
 mod runner;
+mod sandbox;
 mod shell;
 mod state;
 mod stats;

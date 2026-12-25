@@ -11,6 +11,7 @@ use crate::memb::{Memb, Pocket};
 use crate::project::{self, Project, Repo, short};
 use crate::record::{self, Record};
 use crate::recorder;
+use crate::sandbox;
 use crate::state::{Chain, EMPTY_TREE, End, Kind, MAX_ROUNDS, Outcome, State, Tracked, Wanted, Why, base_of};
 use crate::verdict::{self, Decision, Facts, Finding, Ruled, Severity, Verdict};
 use std::path::{Path, PathBuf};
@@ -219,6 +220,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
             prompt_file: &room.prompt,
             work: &room.work,
             temp: &room.temp,
+            source: &repo.common_dir,
             browser,
             config,
         });
@@ -599,7 +601,7 @@ impl Room {
             dir,
         };
         files::replace(&room.case, case).map_err(|e| e.to_string())?;
-        files::replace(&room.prompt, auditor::PROMPT).map_err(|e| e.to_string())?;
+        files::replace(&room.prompt, &format!("{}{}", auditor::PROMPT, sandbox::NOTE)).map_err(|e| e.to_string())?;
         // Shares the stored commits and writes nothing into the real repository, not even the note a
         // worktree would leave there.
         let work = room.work.to_string_lossy().into_owned();
