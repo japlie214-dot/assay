@@ -39,6 +39,9 @@ To let a commit through as it is, type `! assay allow <commit> --reason "..."` i
 
 The auditor proposes; the program `assay` decides whether the verdict counts:
 
+- The auditor is given the whole case at once: what you asked for, the change, the identity, the run card, and what the agent did. A part that is too long is shortened, and says where all of it is.
+- It hears you wherever you were heard: when the chat stood in another project that Assay is switched on for, when you pressed a button, and, for a short answer such as "yes", what the agent had said before it.
+- What changed in the identity or the run card since the last pass is shown to it, because no commit holds that.
 - A pass without the commands that its depth asks for is refused.
 - An identity finding must quote a line that is really in the identity text. Otherwise it becomes a remark, and remarks never block.
 - A finding needs what was done and what happened.
@@ -57,7 +60,7 @@ The auditor proposes; the program `assay` decides whether the verdict counts:
 
 `~` is your own folder; on Windows that is `%USERPROFILE%`.
 
-The case of an audit (messages, diff, output of commands) goes to Claude, like your normal session, with credentials replaced by `[REDACTED]`. Nothing goes anywhere else.
+The case of an audit (messages, also those of the same chat in another project, diff, output of commands) goes to Claude, like your normal session, with credentials replaced by `[REDACTED]`. Nothing goes anywhere else.
 
 The settings and their defaults:
 

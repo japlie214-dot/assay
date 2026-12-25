@@ -6,7 +6,7 @@ use crate::files;
 use crate::sandbox;
 use crate::verdict::{Ran, SCHEMA};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -105,7 +105,7 @@ fn installed(folders: &[PathBuf]) -> Option<String> {
 }
 
 fn arguments(job: &Job) -> Vec<String> {
-    let mut args: Vec<String> = vec!["-p".into(), job.message.into()];
+    let mut args: Vec<String> = vec!["-p".into()];
     let mut tools: Vec<String> = TOOLS.map(String::from).into();
     if job.browser {
         // Not with --safe-mode: that also removes a server given on purpose.
@@ -202,7 +202,9 @@ pub fn run(job: &Job) -> Report {
     command
         .args(arguments(job))
         .current_dir(job.work)
-        .stdin(Stdio::null())
+        // The message holds the whole case. Of a file Claude Code shows a page at a time, and an auditor
+        // may stop after the first; an argument may have 32,000 characters on Windows.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     clean(&mut command, job.temp, job.config);
@@ -213,6 +215,13 @@ pub fn run(job: &Job) -> Report {
             return report;
         }
     };
+    if let Some(mut to) = child.stdin.take() {
+        let message = job.message.to_owned();
+        // In a thread of its own: a program that does not read would hold this one.
+        std::thread::spawn(move || {
+            let _ = to.write_all(message.as_bytes());
+        });
+    }
     // Ends everything the auditor started, too: a server it left running keeps the copy locked.
     let family = Family::of(&child, job.temp);
     let (tell, lines) = channel();

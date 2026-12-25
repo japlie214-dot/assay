@@ -16,7 +16,7 @@ const NAME_MAX: usize = 26;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repo {
     pub top: PathBuf,
-    git_dir: PathBuf,
+    pub git_dir: PathBuf,
     /// The same for every working copy of the repository.
     pub common_dir: PathBuf,
 }

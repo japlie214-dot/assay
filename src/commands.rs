@@ -209,6 +209,7 @@ fn audit(words: &[&str]) -> Result<i32, String> {
             w.by_hand = true;
             w.deep = deep;
             w.release = release;
+            w.chat = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default();
         })?;
     }
     let outcome = match runner::wait(&project, &commit, Duration::from_secs(4 * 3600))? {

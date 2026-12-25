@@ -89,6 +89,44 @@ impl Known {
         self.layers.iter().find(|l| l.layer == name)
     }
 
+    /// What was changed since `old`, line by line; empty when nothing was.
+    pub fn changes_since(&self, old: &Self) -> String {
+        let parts = |known: &Self| -> Vec<(String, String)> {
+            let mut all: Vec<_> =
+                known.layers.iter().map(|l| (format!("Identity, {}", l.title()), l.markdown())).collect();
+            if let Some(card) = &known.card {
+                // Approving a card changes none of its lines.
+                all.push(("Run card".into(), card.markdown()));
+            }
+            all
+        };
+        let (before, now) = (parts(old), parts(self));
+        let find = |all: &[(String, String)], name: &str| {
+            all.iter().find(|(n, _)| n == name).map(|(_, text)| text.clone()).unwrap_or_default()
+        };
+        let mut names: Vec<&String> = before.iter().chain(&now).map(|(name, _)| name).collect();
+        let mut seen = Vec::new();
+        names.retain(|n| {
+            !seen.contains(n) && {
+                seen.push(*n);
+                true
+            }
+        });
+        let mut out = String::new();
+        for name in names {
+            let (was, is) = (find(&before, name), find(&now, name));
+            let only = |a: &str, b: &str, sign: &str| -> String {
+                let lines = a.lines().filter(|l| !l.trim().is_empty() && !b.lines().any(|o| o.trim() == l.trim()));
+                lines.map(|l| format!("{sign} {}\n", l.trim_end())).collect()
+            };
+            let lines = only(&was, &is, "-") + &only(&is, &was, "+");
+            if !lines.is_empty() {
+                out += &format!("{name}:\n{lines}\n");
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
     /// All of it as one text: what a quote is looked up in.
     pub fn text(&self) -> String {
         self.layers.iter().map(Layer::markdown).collect::<Vec<_>>().join("\n\n")

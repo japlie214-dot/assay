@@ -123,6 +123,7 @@ fn answer(name: &str) -> Result<Answer, String> {
         "prompt" => record::prompt(&event),
         "file" => record::file(&event),
         "stop" => record::stop(&event),
+        "answers" => record::answers(&event),
         "tool" => tool::after(&event),
         "gate" => gate::before(&event),
         _ => Err(format!("there is no hook {name}")),

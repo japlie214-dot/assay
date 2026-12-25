@@ -178,11 +178,19 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
     let open: Vec<Finding> = range.chain.iter().flat_map(|c| &c.findings).map(|t| t.finding.clone()).collect();
     let used = range.chain.as_ref().map(|c| c.used.clone()).unwrap_or_default();
     let since = state.cleared.iter().find(|c| c.commit == base).map_or(0, |_| commit_time(&repo, base));
-    let (log, earlier) = recorder::since(&project.dir(), &project::plain(&repo.top), since);
-    let rules = known.card.as_ref().map(|c| c.house_rules.clone()).unwrap_or_default();
-    let old_rules = state.house_rules.as_deref().filter(|old| !old.is_empty() && **old != rules);
+    let chats: Vec<String> = group.iter().map(|w| w.chat.clone()).collect();
+    let others: Vec<(String, PathBuf)> = project::list()?
+        .into_iter()
+        .filter(|p| p.enabled && p.name != project.name)
+        .map(|p| (p.name.clone(), project::dir_of(&p.name)))
+        .collect();
+    let heard = recorder::since(&project.dir(), &project::plain(&repo.top), since, &chats, &others);
+    let known_changes = state.known.as_ref().map(|old| known.changes_since(old)).unwrap_or_default();
+    let rules = house_rules(&known);
+    let old_rules =
+        state.house_rules.as_deref().filter(|old| state.known.is_none() && !old.is_empty() && **old != rules);
 
-    let text = Case {
+    let written = Case {
         repo: &repo,
         base,
         commit,
@@ -194,24 +202,27 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         next_number: used.iter().filter_map(|u| u[1..].parse::<usize>().ok()).max().unwrap_or(0) + 1,
         known: &known,
         old_rules,
-        log: &log,
-        earlier: &earlier,
+        known_changes: &known_changes,
+        heard: &heard,
         uncommitted: &wanted.uncommitted,
     }
     .write()?;
-    let text = masker.mask(&without_folder(&text, &repo.top))?;
+    let hide = |text: &str| masker.mask(&without_folder(text, &repo.top));
+    let text = hide(&written.text)?;
+    let full: Vec<(&str, String)> =
+        written.full.iter().map(|(name, all)| Ok((*name, hide(all)?))).collect::<Result<_, String>>()?;
 
     let id = format!("{}-{}-{}", files::stamp(now_ms()), project.name, short(commit));
-    let room = Room::make(&id, &repo, commit, &text)?;
+    let room = Room::make(&id, &repo, commit, &text, &full)?;
     let untouched = fingerprint(&repo);
 
     let facts =
         Facts { open: &open, used: &used, identity: &known.text(), changed: before.map(|_| since_before.as_slice()) };
     let mut all = Report::default();
+    // The whole case, not its file name: see `auditor::run`.
     let mut message = format!(
-        "Audit commit {}. Its copy is the folder you are in already. Read ../case.md first ({}), then work through your order and give your verdict.",
+        "Audit commit {}. Its copy is the folder you are in already. This is the whole case; it is also at ../case.md, should you lose sight of it. Work through your order and give your verdict.\n\n{text}",
         short(commit),
-        room.case.display()
     );
     let mut decision: Option<Decision> = None;
     for attempt in 0..2 {
@@ -255,7 +266,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
             return Err(Stop::NoResult(format!("the auditor's verdict breaks the rules twice: {}", wrong.join("; "))));
         }
         message = format!(
-            "Audit commit {} in the current folder. An audit was done already, but its verdict was sent back:\n- {}\n\nThe verdict was:\n{raw}\n\nRead ../case.md, look again at whatever is needed to put this right, and give a verdict that is true and follows the rules.",
+            "Audit commit {} in the current folder. An audit was done already, but its verdict was sent back:\n- {}\n\nThe verdict was:\n{raw}\n\nLook again at whatever is needed to put this right, and give a verdict that is true and follows the rules. This is the whole case:\n\n{text}",
             short(commit),
             wrong.join("\n- ")
         );
@@ -314,7 +325,7 @@ fn audit(project: &Project, group: &[Wanted], masker: &Masker, config: &Config) 
         disputed: before.map(|b| case::disputes_since(&repo, b, commit)).unwrap_or_default(),
         changed: before.map(|_| since_before.clone()).unwrap_or_default(),
     };
-    let chain = settle(project, wanted, &range, depth, &decision, rules, &answers)?;
+    let chain = settle(project, wanted, &range, depth, &decision, &known, &answers)?;
     if decision.pass {
         let _ = recorder::forget(&project.dir(), &project::plain(&repo.top), commit_time(&repo, commit));
     }
@@ -332,6 +343,10 @@ fn merge(all: &mut Report, one: Report) -> Option<Trouble> {
     all.largest = all.largest.max(one.largest);
     all.transcript += &one.transcript;
     one.trouble
+}
+
+fn house_rules(known: &Known) -> String {
+    known.card.as_ref().map(|c| c.house_rules.clone()).unwrap_or_default()
 }
 
 fn commit_time(repo: &Repo, commit: &str) -> u64 {
@@ -404,7 +419,7 @@ fn settle(
     range: &Range,
     depth: Depth,
     decision: &Decision,
-    rules: String,
+    known: &Known,
     answers: &Answers,
 ) -> Result<Option<Chain>, String> {
     State::change(&project.dir(), |state| {
@@ -413,7 +428,8 @@ fn settle(
         }
         if decision.pass {
             state.clear(&wanted.commit, Kind::Pass, &range.base, Some(depth), "");
-            state.house_rules = Some(rules);
+            state.house_rules = Some(house_rules(known));
+            state.known = Some(known.clone());
             return None;
         }
         let mut used = range.chain.as_ref().map(|c| c.used.clone()).unwrap_or_default();
@@ -586,21 +602,22 @@ struct Room {
     dir: PathBuf,
     work: PathBuf,
     temp: PathBuf,
-    case: PathBuf,
     prompt: PathBuf,
 }
 
 impl Room {
-    fn make(id: &str, repo: &Repo, commit: &str, case: &str) -> Result<Self, String> {
+    fn make(id: &str, repo: &Repo, commit: &str, case: &str, full: &[(&str, String)]) -> Result<Self, String> {
         let dir = files::home().join("audits").join(id);
         let room = Self {
             work: dir.join("work"),
             temp: files::temp_folder(&dir).map_err(|e| format!("no folder for temporary files: {e}"))?,
-            case: dir.join("case.md"),
             prompt: dir.join("auditor.md"),
             dir,
         };
-        files::replace(&room.case, case).map_err(|e| e.to_string())?;
+        files::replace(&room.dir.join("case.md"), case).map_err(|e| e.to_string())?;
+        for (name, text) in full {
+            files::replace(&room.dir.join("full").join(name), text).map_err(|e| e.to_string())?;
+        }
         files::replace(&room.prompt, &format!("{}{}", auditor::PROMPT, sandbox::NOTE)).map_err(|e| e.to_string())?;
         // Shares the stored commits and writes nothing into the real repository, not even the note a
         // worktree would leave there.

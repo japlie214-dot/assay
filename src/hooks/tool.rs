@@ -30,7 +30,7 @@ pub fn after(event: &Event) -> Result<Answer, String> {
     }
     let mut waits = Vec::new();
     for project in projects {
-        match runner::look(&project) {
+        match runner::look(&project, event.text("session_id")) {
             Ok(Look::Queued(commit)) => waits.push((project, commit)),
             Ok(Look::Nothing) => {}
             Err(why) => files::note_error("tool", &why),

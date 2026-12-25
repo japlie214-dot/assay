@@ -30,7 +30,7 @@ pub enum Look {
 }
 
 /// Notices a commit that was not there before and asks for its audit.
-pub fn look(project: &Project) -> Result<Look, String> {
+pub fn look(project: &Project, chat: &str) -> Result<Look, String> {
     let repo = &project.repo;
     let Some(head) = repo.head() else { return Ok(Look::Nothing) };
     let folder = plain(&repo.top);
@@ -51,7 +51,7 @@ pub fn look(project: &Project) -> Result<Look, String> {
     if is_stopped(&state, repo, &head, repo.branch().as_deref()).is_some() {
         return Ok(Look::Nothing);
     }
-    queue(project, &head, |_| {})?;
+    queue(project, &head, |w| w.chat = chat.to_owned())?;
     Ok(Look::Queued(head))
 }
 
@@ -71,6 +71,7 @@ pub fn queue(project: &Project, commit: &str, adjust: impl FnOnce(&mut Wanted)) 
         deep: false,
         release: false,
         by_hand: false,
+        chat: String::new(),
         uncommitted: status.lines().take(60).map(str::to_owned).collect(),
     };
     adjust(&mut wanted);

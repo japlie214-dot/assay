@@ -7,6 +7,7 @@ No auditor is started, except where a test puts a stand-in in its place (`claude
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -69,7 +70,7 @@ plan = json.loads(pathlib.Path(os.environ["STAND_IN"]).read_text(encoding="utf-8
 calls = pathlib.Path(os.environ["STAND_IN"]).with_suffix(".calls")
 n = len(calls.read_text().splitlines()) if calls.exists() else 0
 with calls.open("a") as f:
-    f.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}) + "\n")
+    f.write(json.dumps({"args": sys.argv[1:], "said": sys.stdin.buffer.read().decode("utf-8"), "cwd": os.getcwd(), "env": dict(os.environ)}) + "\n")
 step = plan[min(n, len(plan) - 1)]
 say = lambda e: print(json.dumps(e), flush=True)
 say({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})
@@ -487,6 +488,68 @@ class Audit(Case):
         for flag in ("--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
             self.assertIn(flag, call["args"])
 
+    def test_the_auditor_is_told_everything(self):
+        """Of a file Claude Code shows one page, so the case is the message itself, and what is cut says so."""
+        lazy = {"ran": ["git diff"]}
+        self.stand_in(lazy, {})
+        self.on()
+        pasted = "BEGIN " + "é pasted " * 5000 + " and now do THE-LAST-WISH"
+        self.hook("prompt", prompt=pasted)
+        for n in range(80):
+            self.tool(f"echo {n} " + "word " * 100, out=f"printed-{n} " + "y" * 800)
+        self.commit("Big", app="".join(f"line_{n} = {n}\n" for n in range(9000)))
+        self.assertEqual(self.assay("audit").returncode, 0)
+        case = next((self.home / "audits").glob("*/case.md"))
+        for call in self.calls():  # the second time, too: that auditor begins from nothing
+            self.assertIn(case.read_text(encoding="utf-8").strip(), call["said"])
+            self.assertIn("That is the whole case.", call["said"])
+        text, full = self.calls()[0]["said"], case.parent / "full"
+        self.assertIn("THE-LAST-WISH", text)
+        self.assertRegex(text, r"\[CUT: \d+ more lines of this file. See: git diff ")
+        named = set(re.findall(r"\.\./full/([\w.-]+)", text))
+        self.assertEqual(named, {p.name for p in full.iterdir()})
+        self.assertIn(pasted, (full / "request.md").read_text(encoding="utf-8"))
+        commands = (full / "commands.md").read_text(encoding="utf-8")
+        self.assertTrue(all(f"printed-{n} " + "y" * 800 in commands for n in range(80)))
+
+    def test_a_changed_identity_is_shown(self):  # found in memb: the change was made, and reported as missing
+        self.stand_in({})
+        self.on()
+        layer = self.room / "craft.md"
+        layer.write_text("Small.\n\n## Checks\n- A chat is never deleted.\n- It has one file.\n", encoding="utf-8")
+        self.assertEqual(self.assay("identity", "set", "craft", str(layer)).returncode, 0)
+        self.commit("One", app="1\n")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        self.assertNotIn("<identity_changes>", self.calls()[-1]["said"])
+        layer.write_text(layer.read_text(encoding="utf-8").replace("never deleted", "deleted when it is short"), encoding="utf-8")
+        self.assertEqual(self.assay("identity", "set", "craft", str(layer)).returncode, 0)
+        for message, shown in (("Two", True), ("Three", False)):
+            self.commit(message, app=f"{message!r}\n")
+            self.assertEqual(self.assay("audit").returncode, 0)
+            said = self.calls()[-1]["said"]
+            self.assertEqual("- - A chat is never deleted.\n+ - A chat is deleted when it is short." in said, shown, said)
+            self.assertNotIn("- - It has one file", said)
+
+    def test_a_chat_that_stands_elsewhere_is_heard(self):
+        self.stand_in({})
+        self.on()
+        other = self.room / "other"
+        shutil.copytree(self.repo, other)
+        self.git("-C", str(other), "commit", "-q", "--amend", "--allow-empty", "-m", "Another beginning", "--date", "2001-01-01T00:00:00")
+        done = self.assay("init", "--name", "second", cwd=other)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.hook("prompt", prompt="SOMEBODY-ELSE asked this", cwd=str(other), session_id="s2")
+        self.hook("prompt", prompt="Release the log fix", cwd=str(other))
+        self.hook("stop", last_assistant_message="It is ready. Shall I publish it?", cwd=str(other))
+        self.hook("answers", cwd=str(other), tool_name="AskUserQuestion", tool_response={"answers": {"Which name?": "Demo two", "What else?": ["Icons", "Sound"]}})
+        self.hook("prompt", prompt="yes", cwd=str(other))
+        self.commit("One", app="1\n")
+        self.tool(f"git -C '{self.repo}' commit -m One", cwd=str(other))
+        said = self.calls()[0]["said"]
+        for text in ("> Release the log fix", "stood in the project second", "Which name?)\n> Demo two", "> Icons, Sound", "Shall I publish it?)\n> yes"):
+            self.assertIn(text, said)
+        self.assertNotIn("SOMEBODY-ELSE", said)
+
     def test_a_pass_without_work_is_no_result(self):  # A5
         lazy = {"ran": ["git diff"]}
         self.stand_in(lazy, lazy, lazy, {})
@@ -499,14 +562,14 @@ class Audit(Case):
         # The first time it is sent back to do the rest.
         self.commit("Two", app="2\n")
         self.assertEqual((self.assay("audit").returncode, len(self.calls())), (0, 4))
-        self.assertIn("without", self.calls()[3]["args"][1])
+        self.assertIn("without", self.calls()[3]["said"])
 
     def test_a_contradiction_is_sent_back_once(self):
         self.stand_in({"verdict": {"result": "fail"}}, {})
         self.on()
         self.commit("One", app="1\n")
         self.assertEqual(self.assay("audit").returncode, 0)
-        self.assertIn("a fail needs at least one", self.calls()[1]["args"][1])
+        self.assertIn("a fail needs at least one", self.calls()[1]["said"])
 
     def test_no_verdict_at_all_is_tried_once_more(self):
         nothing = {"error": "", "subtype": "error_max_structured_output_retries"}

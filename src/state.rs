@@ -3,6 +3,7 @@
 
 use crate::depth::Depth;
 use crate::files::{self, Lock, now_ms};
+use crate::identity::Known;
 use crate::project::Repo;
 use crate::verdict::Finding;
 use serde::{Deserialize, Serialize};
@@ -117,6 +118,9 @@ pub struct Wanted {
     /// Asked for by hand: no waiting for more commits.
     #[serde(default)]
     pub by_hand: bool,
+    /// The chat that made the commit or asked for the audit.
+    #[serde(default)]
+    pub chat: String,
     /// Files that were not committed at that moment.
     #[serde(default)]
     pub uncommitted: Vec<String>,
@@ -171,6 +175,10 @@ pub struct State {
     /// The house rules that applied to the last commit that passed.
     #[serde(default)]
     pub house_rules: Option<String>,
+    /// The identity and the run card at that moment. No commit holds them, so without this nobody could
+    /// tell that they were changed.
+    #[serde(default)]
+    pub known: Option<Known>,
 }
 
 fn path(dir: &Path) -> std::path::PathBuf {
