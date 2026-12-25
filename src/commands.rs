@@ -480,6 +480,14 @@ fn runcard_approve() -> Result<i32, String> {
 
 // ---- doctor
 
+/// What doctor says of the program that is to be Claude Code, after its answer to `--version`.
+fn told_version(program: &std::path::Path, success: bool, said: &str) -> Result<String, String> {
+    match said.trim() {
+        version if success && !version.is_empty() => Ok(format!("{version} at {}", program.display())),
+        _ => Err(format!("{} does not tell its version, so it may not be Claude Code", program.display())),
+    }
+}
+
 fn doctor() -> Result<i32, String> {
     let mut failed = 0;
     let mut say = |name: &str, result: Result<String, String>| match result {
@@ -533,11 +541,7 @@ fn doctor() -> Result<i32, String> {
         "claude",
         auditor::startable(&config).and_then(|p| {
             let out = project::quiet(&p).arg("--version").output().map_err(|e| format!("{}: {e}", p.display()))?;
-            let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !out.status.success() || version.is_empty() {
-                return Err(format!("{} does not tell its version, so it may not be Claude Code", p.display()));
-            }
-            Ok(format!("{version} at {}", p.display()))
+            told_version(&p, out.status.success(), &String::from_utf8_lossy(&out.stdout))
         }),
     );
     say("credentials", mask::Masker::load().map(|_| "the rules that hide them are loaded".into()));
@@ -591,4 +595,21 @@ fn doctor() -> Result<i32, String> {
         }
     }
     Ok(i32::from(failed > 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_program_that_tells_its_version_is_ok() {
+        let program = std::path::Path::new("claude.exe");
+        assert_eq!(
+            told_version(program, true, "2.1.358 (Claude Code)\r\n").unwrap(),
+            "2.1.358 (Claude Code) at claude.exe"
+        );
+        for (success, said) in [(false, ""), (true, ""), (true, " \r\n"), (false, "2.1.358 (Claude Code)")] {
+            assert!(told_version(program, success, said).is_err(), "{success} {said:?}");
+        }
+    }
 }
