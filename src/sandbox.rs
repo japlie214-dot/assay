@@ -27,7 +27,7 @@ pub struct Needs<'a> {
 pub const NOTE: &str = if cfg!(windows) {
     "
 ## Your surroundings
-You run in a sandbox. You can read everything, but Windows lets you write only in this folder, in TEMP, and in `.assay\\build` in the home folder. One other place is really open, `AppData\\LocalLow` in the home folder: it holds the person's own data, so never change or remove anything there that you did not make. Everywhere else, the registry too, \"Access is denied\" comes from the sandbox: do not try to get around it. When software that you test writes into the home folder or AppData, set USERPROFILE, APPDATA and LOCALAPPDATA to a folder in TEMP for that program. Windows that you open are on a desktop that nobody sees, and there is no clipboard. What fails only because of that is not a finding: name it under what you did not check.
+You run in a sandbox. You can read everything, but Windows lets you write only in this folder, in TEMP, and in `.assay\\build` and `.assay\\cache` in the home folder. One other place is really open, `AppData\\LocalLow` in the home folder: it holds the person's own data, so never change or remove anything there that you did not make. Everywhere else, the registry too, \"Access is denied\" comes from the sandbox: do not try to get around it. When software that you test writes into the home folder or AppData, set USERPROFILE, APPDATA and LOCALAPPDATA to a folder in TEMP for that program. Windows that you open are on a desktop that nobody sees, and there is no clipboard. What fails only because of that is not a finding: name it under what you did not check.
 "
 } else {
     "
@@ -35,6 +35,12 @@ You run in a sandbox. You can read everything, but Windows lets you write only i
 You run in a sandbox. The home folder looks real, but what you change there is thrown away after the audit; it is kept in memory, so put large files in this folder or in TEMP. /tmp starts empty, the system is read-only, and the person's screen, keyring and other processes are out of reach. What fails only because of that is not a finding: name it under what you did not check.
 "
 };
+
+/// Whether an auditor that may write there could change what Assay knows. Builds and downloads may be lost.
+fn holds_records(own: &Path, path: &Path) -> bool {
+    let spare = ["build", "cache"].iter().any(|name| path.starts_with(own.join(name)));
+    own.starts_with(path) || (path.starts_with(own) && !spare)
+}
 
 /// The folders of `shared_folders`. One that holds the person's own folder would undo everything.
 fn shared(config: &Config, home: &Path) -> Result<Vec<PathBuf>, String> {
@@ -45,14 +51,14 @@ fn shared(config: &Config, home: &Path) -> Result<Vec<PathBuf>, String> {
         };
         let say = |why: &str| format!("`shared_folders` in config.toml names {text}, {why}");
         if !path.is_absolute() {
-            return Err(say("which is not a full path. Write it from the root or ~/ on"));
+            return Err(say("which is not a full path. Begin it with ~/ or write the full path"));
         }
         let path = path.canonicalize().ok().filter(|p| p.is_dir());
         let path = path.ok_or_else(|| say("but there is no such folder. Make it, or remove the name"))?;
         if home.canonicalize().is_ok_and(|home| home.starts_with(&path)) {
             return Err(say("which holds your own home folder. Name a folder that may be lost"));
         }
-        if crate::files::home().canonicalize().is_ok_and(|own| own.starts_with(&path)) {
+        if crate::files::home().canonicalize().is_ok_and(|own| holds_records(&own, &path)) {
             return Err(say("which holds what Assay keeps. Name a folder that may be lost"));
         }
         Ok(path)
@@ -232,6 +238,23 @@ pub fn command(program: &Path, config: &Config, needs: &Needs) -> Result<Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_assay_keeps_is_not_shared() {
+        let own = Path::new("/home/me/.assay");
+        for (path, expected) in [
+            ("/home/me/.assay", true),
+            ("/home/me", true),
+            ("/home/me/.assay/projects", true),
+            ("/home/me/.assay/audits/1", true),
+            ("/home/me/.assay/build", false),
+            ("/home/me/.assay/build/mine", false),
+            ("/home/me/.assay-other", false),
+            ("/home/me/builds", false),
+        ] {
+            assert_eq!(holds_records(own, Path::new(path)), expected, "{path}");
+        }
+    }
 
     #[test]
     fn a_shared_folder_never_holds_the_home_folder() {
