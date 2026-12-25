@@ -2,7 +2,7 @@
 //! opinion first. What the working agent did and said comes last.
 
 use crate::depth::Depth;
-use crate::files::cut;
+use crate::files::{cut, good_end, good_start, without_middle};
 use crate::identity::Known;
 use crate::project::{Repo, short};
 use crate::recorder::{Entry, Heard, What};
@@ -243,7 +243,7 @@ impl Case<'_> {
         let fit = |list: &[Said], max: usize| {
             let (mut kept, mut size) = (Vec::new(), 0);
             for said in list.iter().rev() {
-                let text = said.quoted(&without_middle(&said.text, MESSAGE, "request.md"));
+                let text = said.quoted(&without_middle(&said.text, MESSAGE, &format!("All of it: {FULL}/request.md")));
                 size += text.len();
                 if size > max && !kept.is_empty() {
                     kept.push(format!("[CUT: earlier messages. All of them: {FULL}/request.md]\n\n"));
@@ -411,22 +411,12 @@ fn shortened(text: &str, max: usize, file: &'static str, full: &mut Full) -> Str
         Some((_, all)) => *all += &format!("\n\n{text}"),
         None => full.push((file, text.to_owned())),
     }
-    let end = text.floor_char_boundary(max);
+    let end = good_end(text, max);
     format!(
         "{}\n[CUT: {} more characters. All of it: {FULL}/{file}]",
         text[..end].trim_end(),
         text[end..].chars().count()
     )
-}
-
-/// A long message says at its end what is wanted, after what was pasted into the middle.
-fn without_middle(text: &str, max: usize, file: &str) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let (head, tail) = (text.floor_char_boundary(max / 2), text.ceil_char_boundary(text.len() - max / 2));
-    let gone = text[head..tail].chars().count();
-    format!("{}\n[CUT: {gone} characters. All of it: {FULL}/{file}]\n{}", &text[..head], &text[tail..])
 }
 
 fn indent(text: &str) -> String {
@@ -437,7 +427,7 @@ fn cut_front(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let start = text.ceil_char_boundary(text.len() - max);
+    let start = good_start(text, max);
     format!("[…] {}", &text[start..])
 }
 

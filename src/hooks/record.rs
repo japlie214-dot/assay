@@ -1,14 +1,18 @@
 //! The silent hooks: they write one line and say nothing.
 
 use super::{Answer, Event};
-use crate::files::cut;
+use crate::files::without_middle;
 use crate::project::{self, Project, plain};
 use crate::recorder::{self, What};
 use serde_json::Value;
 use std::path::Path;
 
-/// More than a person writes. A whole log that was pasted ends here.
+/// More than a person writes: a whole log that was pasted. Its middle is not kept.
 const LONGEST_TEXT: usize = 60_000;
+
+fn kept(text: &str) -> String {
+    without_middle(text, LONGEST_TEXT, "Assay did not keep them")
+}
 
 pub fn write(project: &Project, event: &Event, what: What) -> Result<(), String> {
     recorder::record(&project.dir(), event.text("session_id"), &plain(&project.repo.top), event.text("agent_id"), what)
@@ -19,7 +23,7 @@ pub fn prompt(event: &Event) -> Result<Answer, String> {
     if !recorder::is_automatic(event.text("prompt"))
         && let Some(project) = Project::of(&event.folder())?
     {
-        write(&project, event, What::Message { text: cut(event.text("prompt"), LONGEST_TEXT) })?;
+        write(&project, event, What::Message { text: kept(event.text("prompt")) })?;
     }
     Ok(Answer::default())
 }
@@ -43,7 +47,7 @@ pub fn answers(event: &Event) -> Result<Answer, String> {
     if !lines.is_empty()
         && let Some(project) = Project::of(&event.folder())?
     {
-        write(&project, event, What::Message { text: cut(&lines.join("\n\n"), LONGEST_TEXT) })?;
+        write(&project, event, What::Message { text: kept(&lines.join("\n\n")) })?;
     }
     Ok(Answer::default())
 }
@@ -53,7 +57,7 @@ pub fn stop(event: &Event) -> Result<Answer, String> {
     if !text.is_empty()
         && let Some(project) = Project::of(&event.folder())?
     {
-        write(&project, event, What::Report { text: cut(text, LONGEST_TEXT) })?;
+        write(&project, event, What::Report { text: kept(text) })?;
     }
     Ok(Answer::default())
 }

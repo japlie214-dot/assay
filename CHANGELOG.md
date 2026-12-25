@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 - The auditor is given the whole case as its first message. Before, it had to read a file, of which Claude Code shows one page at a time, and 2 of 46 auditors stopped after a part of it without anybody noticing.
 - What is too long for the case says so and names the file or the command that has all of it. Before, a bare `[…]` stood there.
+- A push after `cd ~/other-project` is judged by that project. Before, `~` was not understood and the project where the chat stood was judged instead: a push could be held back for another project's commit, or go through although its own had not passed. Commits made that way are noticed at once, too.
+- A text is shortened at the end of a paragraph, a line or a sentence. Of a message of more than 60,000 characters the end is kept as well as the beginning, because the request often comes after what was pasted.
 - The auditor sees what changed in the identity and the run card since the last pass. Before, it could report such a change as missing, because no commit holds it.
 - It also hears what you said while the chat stood in another project or another working copy, what you answered to a question with buttons, and what a short answer such as "yes" was an answer to.
 

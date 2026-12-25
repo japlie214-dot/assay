@@ -249,6 +249,43 @@ pub fn cut(text: &str, max: usize) -> String {
     format!("{}{MARK}", text[..end].trim_end())
 }
 
+/// Where a text that is too long is best ended: after a paragraph, a line, a sentence or a word, the
+/// first of these that lies in the last quarter before `max`.
+pub fn good_end(text: &str, max: usize) -> usize {
+    let end = text.floor_char_boundary(max);
+    if end == text.len() {
+        return end;
+    }
+    let from = text.floor_char_boundary(end - end / 4);
+    let part = &text[from..end];
+    let after = |mark: &str| part.rfind(mark).map(|at| from + at + mark.len());
+    let sentence = [". ", "! ", "? ", "。", "！", "？"].iter().filter_map(|m| after(m)).max();
+    after("\n\n").or_else(|| after("\n")).or(sentence).or_else(|| after(" ")).unwrap_or(end)
+}
+
+/// The same for a text of which the last `max` bytes are kept: where it is best begun.
+pub fn good_start(text: &str, max: usize) -> usize {
+    let start = text.ceil_char_boundary(text.len().saturating_sub(max));
+    if start == 0 {
+        return 0;
+    }
+    let part = &text[start..text.ceil_char_boundary(start + (text.len() - start) / 4)];
+    let after = |mark: &str| part.find(mark).map(|at| start + at + mark.len());
+    let sentence = [". ", "! ", "? ", "。", "！", "？"].iter().filter_map(|m| after(m)).min();
+    after("\n\n").or_else(|| after("\n")).or(sentence).or_else(|| after(" ")).unwrap_or(start)
+}
+
+/// The beginning and the end of a text that is too long: what is wanted often comes last, after what was
+/// pasted. `rest` says what became of the middle.
+pub fn without_middle(text: &str, max: usize, rest: &str) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let (head, tail) = (good_end(text, max / 2), good_start(text, max / 2));
+    let gone = text[head..tail].chars().count();
+    format!("{}\n[CUT: {gone} characters. {rest}]\n{}", text[..head].trim_end(), &text[tail..])
+}
+
 /// JSON in plain ASCII. A Windows pipe may be read in the machine's old code page, which turns every
 /// other character into nonsense.
 pub fn ascii_json(value: &serde_json::Value) -> String {
@@ -281,6 +318,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_text_is_cut_where_a_thought_ends() {
+        let end = |text: &str, max| text[..good_end(text, max)].to_owned();
+        assert_eq!(end("One two. Three four. Five six", 24), "One two. Three four. ");
+        assert_eq!(end("First part.\n\nSecond part. More of it here", 16), "First part.\n\n");
+        assert_eq!(end("another word goes in further", 23), "another word goes in ");
+        assert_eq!(end("ééééé", 5), "éé");
+        assert_eq!(end("short", 50), "short");
+        let start = |text: &str, max| text[good_start(text, max)..].to_owned();
+        assert_eq!(start("One two. Three. Five six seven eight", 25), "Five six seven eight");
+        assert_eq!(start("short", 50), "short");
+        let long = format!("Begin. {}The wish.", "One line. ".repeat(100));
+        let cut = without_middle(&long, 200, "Gone");
+        assert!(cut.starts_with("Begin. One line.") && cut.ends_with("One line. The wish."), "{cut}");
+        assert!(cut.contains("One line.\n[CUT: ") && cut.contains(" characters. Gone]\nOne line."), "{cut}");
+        assert_eq!(without_middle("short", 200, "Gone"), "short");
     }
 
     #[test]

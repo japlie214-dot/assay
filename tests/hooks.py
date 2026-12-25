@@ -324,6 +324,22 @@ class Gate(Case):
         for command in ("git push origin v1.0.0", "git push --tags", "gh release create v1.0.0"):
             self.assertIsNone(self.gate(command), command)
 
+    def test_the_home_folder_is_understood(self):  # found when a merge in memb was held back for Assay's own commit
+        self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
+        self.on()
+        other = self.room / "other"
+        shutil.copytree(self.repo, other)
+        self.git("-C", str(other), "commit", "-q", "--amend", "--allow-empty", "-m", "Another beginning", "--date", "2001-01-01T00:00:00")
+        self.assertEqual(self.assay("init", "--name", "second", cwd=other).returncode, 0)
+        self.commit("Bad", app="print(5)\n")
+        self.assertEqual(self.assay("audit").returncode, 1)
+        with (self.home / "config.toml").open("a") as f:
+            f.write(f"memb = '{MEMB}'\n")  # it is looked for in the home folder, which is another one now
+        env = {"USERPROFILE" if WINDOWS else "HOME": str(self.room)}
+        for place in ("~/other", "$HOME/other"):
+            self.assertIsNone(self.gate(f"cd {place} && git push", env), place)
+        self.assertEqual(self.gate("cd ~/repo && git push", env)[0], "deny")
+
     def test_only_the_user_allows(self):  # G4
         self.on()
         head = self.commit("One", app="1\n")
@@ -495,6 +511,7 @@ class Audit(Case):
         self.on()
         pasted = "BEGIN " + "é pasted " * 5000 + " and now do THE-LAST-WISH"
         self.hook("prompt", prompt=pasted)
+        self.hook("prompt", prompt="A whole log: " + "One line of it. " * 12000 + "Please do THE-WISH-AFTER-A-LOG")  # more than the log keeps
         for n in range(80):
             self.tool(f"echo {n} " + "word " * 100, out=f"printed-{n} " + "y" * 800)
         self.commit("Big", app="".join(f"line_{n} = {n}\n" for n in range(9000)))
@@ -505,6 +522,8 @@ class Audit(Case):
             self.assertIn("That is the whole case.", call["said"])
         text, full = self.calls()[0]["said"], case.parent / "full"
         self.assertIn("THE-LAST-WISH", text)
+        self.assertIn("THE-WISH-AFTER-A-LOG", text)
+        self.assertRegex((full / "request.md").read_text(encoding="utf-8"), r"One line of it.\n> \[CUT: \d+ characters. Assay did not keep them\]\n> One line of it. ")
         self.assertRegex(text, r"\[CUT: \d+ more lines of this file. See: git diff ")
         named = set(re.findall(r"\.\./full/([\w.-]+)", text))
         self.assertEqual(named, {p.name for p in full.iterdir()})

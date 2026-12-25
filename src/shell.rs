@@ -35,6 +35,8 @@ const SHELLS: [&str; 7] = ["bash", "sh", "zsh", "dash", "pwsh", "powershell", "c
 const STARTERS: [&str; 9] = ["timeout", "nice", "stdbuf", "winpty", "watch", "sudo", "env", "xargs", "time"];
 
 pub fn steps(command: &str, is_powershell: bool) -> Vec<Step> {
+    // Braces also stand around commands.
+    let command = &command.replace("${HOME}", "$HOME");
     let mut found = Vec::new();
     read(command, None, &mut found, 0, is_powershell);
     found
@@ -149,8 +151,21 @@ fn git(words: &[String], dir: Option<&Path>, found: &mut Vec<Step>) {
 }
 
 fn join(dir: Option<&Path>, to: &str) -> PathBuf {
-    let to = windows_path(to);
+    let to = at_home(to).unwrap_or_else(|| windows_path(to));
     dir.map_or_else(|| to.clone(), |d| d.join(&to))
+}
+
+/// The person's own folder in the ways a shell writes it. Taken for a name, `~/other` lies inside the
+/// project where the chat stands, and that one would be judged in place of the other.
+fn at_home(to: &str) -> Option<PathBuf> {
+    let names = ["~", "$HOME", "$env:USERPROFILE", "$env:HOME"];
+    let rest = names.iter().find_map(|name| {
+        let is_name = to.get(..name.len()).is_some_and(|t| t.eq_ignore_ascii_case(name));
+        is_name.then(|| &to[name.len()..]).filter(|r| r.is_empty() || r.starts_with(['/', '\\']))
+    })?;
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let home = crate::files::user_folder();
+    Some(if rest.is_empty() { home } else { home.join(rest) })
 }
 
 /// Git Bash writes `C:\x` as `/c/x`.
@@ -577,6 +592,13 @@ mod tests {
         assert_eq!(dir("git push"), None);
         assert_eq!(dir("git -C ../other push"), Some("../other".into()));
         assert_eq!(dir("cd C:/a && git -C b push"), Some(Path::new("C:/a").join("b")));
+        let home = crate::files::user_folder();
+        for there in ["~/x", "\"$HOME/x\"", "${HOME}/x"] {
+            assert_eq!(dir(&format!("cd {there} && git push")), Some(home.join("x")), "{there}");
+            assert_eq!(dir(&format!("git -C {there} push")), Some(home.join("x")), "{there}");
+        }
+        assert_eq!(dir("cd ~; git push"), Some(home));
+        assert_eq!(dir("cd ~other/x; git push"), Some("~other/x".into()));
         #[cfg(windows)]
         assert_eq!(dir("cd /c/Projects/x && git push"), Some("c:/Projects/x".into()));
     }
