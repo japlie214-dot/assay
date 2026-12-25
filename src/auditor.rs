@@ -68,6 +68,22 @@ pub fn program(config: &Config) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The same, or why no audit can be done with it. `assay doctor` asks this too, so that it calls nothing
+/// good that an audit refuses.
+pub fn startable(config: &Config) -> Result<PathBuf, String> {
+    let program = program(config).ok_or("Claude Code was not found. Set `claude` in config.toml to its full path")?;
+    if cfg!(windows) && !is_full_exe(&program) {
+        return Err(format!("`claude` in config.toml is {}. Set it to the full path of claude.exe", program.display()));
+    }
+    Ok(program)
+}
+
+/// Windows would look for any other name in the copy of the commit first, and a script would lose what
+/// follows the first line of a message.
+fn is_full_exe(program: &Path) -> bool {
+    program.is_absolute() && program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
 /// The browser that is given to the server: the setting, or what is installed. Nothing where the server
 /// finds Google Chrome by itself, or where the person set up a server of their own.
 pub fn browser(config: &Config) -> Option<String> {
@@ -168,10 +184,12 @@ fn clean(command: &mut Command, temp: &Path, config: &Config) {
 
 pub fn run(job: &Job) -> Report {
     let mut report = Report::default();
-    let Some(program) = program(job.config) else {
-        report.trouble =
-            Some(Trouble::Broken("Claude Code was not found. Set `claude` in config.toml to its full path".into()));
-        return report;
+    let program = match startable(job.config) {
+        Ok(program) => program,
+        Err(why) => {
+            report.trouble = Some(Trouble::Broken(why));
+            return report;
+        }
     };
     let needs = sandbox::Needs { work: job.work, temp: job.temp, source: job.source };
     let mut command = match sandbox::command(&program, job.config, &needs) {
@@ -489,6 +507,19 @@ mod tests {
             browser,
             config: &config,
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_full_path_to_an_exe_is_started() {
+        for good in ["C:\\Users\\me\\.local\\bin\\claude.exe", "D:/tools/Claude.EXE"] {
+            assert!(is_full_exe(Path::new(good)), "{good}");
+        }
+        for wrong in
+            ["claude", "claude.exe", "bin\\claude.exe", "C:claude.exe", "C:\\npm\\claude.cmd", "C:\\npm\\claude"]
+        {
+            assert!(!is_full_exe(Path::new(wrong)), "{wrong}");
+        }
     }
 
     #[test]

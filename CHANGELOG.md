@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.1
+- `assay doctor` no longer says ok to a `claude` in `config.toml` that audits refuse, such as a script or a name without its path, nor to a program that does not tell its version.
+
 ## 0.4.0
 - On Windows the auditor can no longer change or remove your files either. It can read them, but Windows lets it write only to its copy of the commit, its temporary folder, `~/.assay/build`, `~/.assay/cache` and `shared_folders`. Nothing has to be installed. `assay doctor` tries it, and where it does not work no audit takes place. README.md names what it does not cover, such as `AppData\LocalLow`.
 - On Windows the auditor's windows do not appear on your screen, and it cannot reach your clipboard or end your other programs.

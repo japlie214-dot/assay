@@ -529,13 +529,15 @@ fn doctor() -> Result<i32, String> {
         }
     }
     say("sandbox", sandbox::check(&config));
-    let claude = auditor::program(&config)
-        .ok_or_else(|| "Claude Code was not found; set `claude` in config.toml to its full path".to_owned());
     say(
         "claude",
-        claude.and_then(|p| {
+        auditor::startable(&config).and_then(|p| {
             let out = project::quiet(&p).arg("--version").output().map_err(|e| format!("{}: {e}", p.display()))?;
-            Ok(format!("{} at {}", String::from_utf8_lossy(&out.stdout).trim(), p.display()))
+            let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !out.status.success() || version.is_empty() {
+                return Err(format!("{} does not tell its version, so it may not be Claude Code", p.display()));
+            }
+            Ok(format!("{version} at {}", p.display()))
         }),
     );
     say("credentials", mask::Masker::load().map(|_| "the rules that hide them are loaded".into()));

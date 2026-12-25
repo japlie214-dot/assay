@@ -449,11 +449,6 @@ pub fn check(config: &Config) -> Result<String, String> {
 }
 
 pub fn command(program: &Path, config: &Config, needs: &Needs) -> Result<Command, String> {
-    // Windows would look for another name in the copy of the commit first, and a script would lose what
-    // follows the first line of a message.
-    if !program.is_absolute() || !program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-        return Err(format!("`claude` in config.toml is {}. Set it to the full path of claude.exe", program.display()));
-    }
     check(config)?;
     if is_low() {
         return Ok(project::quiet(program));

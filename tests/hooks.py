@@ -917,6 +917,23 @@ print("desktop", name.value)
         self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
         self.assertEqual(list(Path.home().glob(".assay-probe-*")), [])
 
+    def test_doctor_and_audit_refuse_the_same(self):
+        """A script or a bare name in place of claude.exe. The stand-in, a real program, is the opposite case."""
+        self.stand_in({})
+        self.on()
+        self.commit("One", app="1\n")
+        config = (self.home / "config.toml").read_text()
+        script = self.room / "claude.cmd"
+        script.write_text("@echo 2.1.0 (Claude Code)\n")
+        for wrong in (str(script), "claude", "claude.exe"):
+            (self.home / "config.toml").write_text(config.replace(str(stand_in_exe()), wrong))
+            self.assertIn(f"FAIL  claude: `claude` in config.toml is {wrong}. Set it to the full path of claude.exe", self.assay("doctor").stdout)
+            done = self.assay("audit")
+            self.assertEqual((done.returncode, "Set it to the full path of claude.exe" in done.stdout), (3, True), done.stdout + done.stderr)
+        (self.home / "config.toml").write_text(config)
+        self.assertRegex(self.assay("doctor").stdout, "(?s)ok    claude: .+ at ")
+        self.assertEqual(self.assay("audit").returncode, 0)
+
     def test_inside_another_it_is_tried_too(self):
         """`assay doctor` that is held back already, once with a home folder it cannot change and once with one that is open."""
         (self.home / "cache").mkdir()

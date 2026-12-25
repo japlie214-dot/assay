@@ -1,6 +1,6 @@
 {
   "name": "assay",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "types": "./types/index.d.ts",
   "description": "Checks every commit the way a careful person would: reads it, tests it, uses the software, and asks whether it is still true to the project. Needs memb. Windows.",
   "author": {"name": "japlie214-dot"},
