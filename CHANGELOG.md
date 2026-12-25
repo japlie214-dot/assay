@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 - On Linux the auditor can no longer change or remove your files. It works in a sandbox: your home folder looks real to it, but its changes there are thrown away after the audit. Before, an auditor that tidied up after a test removed a person's whole project folder.
-- This needs Bubblewrap 0.11 or newer (`bubblewrap`). Without it no audit takes place, and Assay says so. `assay doctor` tries it.
+- This needs Bubblewrap 0.11 or newer (package `bubblewrap`; Ubuntu 24.04 and Debian 12 have an older one). Without it no audit takes place, and Assay says so. `assay doctor` tries it.
 - `shared_folders` in `config.toml` names folders that audits may really write to, such as one for builds.
 - The auditor is told, on Windows too, never to remove a folder outside its own. On Windows nothing forces it yet.
 
