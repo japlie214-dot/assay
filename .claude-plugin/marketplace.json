@@ -11,21 +11,21 @@
     {
       "name": "assay",
       "description": "Checks every commit the way a careful person would: reads it, tests it, uses the software, and asks whether it is still true to the project. Needs memb. Windows.",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "source": {
         "source": "archive",
-        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.3.0/assay-0.3.0.zip",
-        "sha256": "5b3507c1540fec940226d014c36bf5b0c67a4fa228f6f7495b92a6f79156445f"
+        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.4.0/assay-0.4.0.zip",
+        "sha256": "0fa9044b88d9928e50681dd803aa8052017a2dabf2916ecc9d23a373c2fcd413"
       }
     },
     {
       "name": "assay-linux",
       "description": "Checks every commit the way a careful person would: reads it, tests it, uses the software, and asks whether it is still true to the project. Needs memb. Linux on x86-64.",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "source": {
         "source": "archive",
-        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.3.0/assay-0.3.0-linux-x64.zip",
-        "sha256": "00869704c0a6d4af7b6f7c41726c2c05d5a7d2dfda6fcadc1638a5eae08d089c"
+        "url": "https://github.com/japlie214-dot/assay/releases/download/v0.4.0/assay-0.4.0-linux-x64.zip",
+        "sha256": "300a664859a3651b1a154d8dc93bfc1744e6cd1324719f6d7b7b9495c868fd4d"
       }
     }
   ]
