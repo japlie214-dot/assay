@@ -27,8 +27,7 @@ pub struct Config {
     pub browser: Vec<String>,
     /// The program of a browser built on Chromium, for that server to use in place of Google Chrome.
     pub browser_path: Option<String>,
-    /// Folders outside the sandbox that audits may really write to, such as one for builds. Linux only.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// Folders outside the sandbox that audits may really write to, such as one for builds.
     pub shared_folders: Vec<String>,
 }
 

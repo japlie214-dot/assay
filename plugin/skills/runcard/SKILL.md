@@ -31,5 +31,5 @@ The reader is a tester who has never seen the project, sits in a fresh copy of t
    Standing rules of the user for this project, if there are any. Theirs, not yours.
    ```
 
-   `Browser: yes` gives the auditor a browser of its own; use it for web pages only. When a build in a fresh copy takes minutes, name a shared build folder outside the project, for example `CARGO_TARGET_DIR`.
+   `Browser: yes` gives the auditor a browser of its own; use it for web pages only. When a build in a fresh copy takes minutes, name a shared build folder outside the project, for example `CARGO_TARGET_DIR`. On Windows use `~/.assay/build/<project>`: besides its copy, TEMP and the `shared_folders` in Assay's `config.toml`, the auditor can write nowhere else. On Linux name the folder in `shared_folders`; what the auditor writes elsewhere in the home folder is thrown away.
 4. `assay runcard set <file>` saves a draft. Show it to the user, above all the part Never. After their yes: `assay runcard approve`. A draft is used too, but the auditor is told that nobody has approved it.

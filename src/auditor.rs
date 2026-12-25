@@ -95,8 +95,8 @@ fn arguments(job: &Job) -> Vec<String> {
         // Not with --safe-mode: that also removes a server given on purpose.
         let path = browser(job.config);
         let path = path.iter().flat_map(|p| ["--executable-path", p]).map(String::from);
-        // Chromium cannot make a sandbox of its own inside ours; outside Windows it is in ours.
-        let ours = !cfg!(windows) && job.config.browser == Config::default().browser;
+        // Chromium cannot make a sandbox of its own inside ours.
+        let ours = job.config.browser == Config::default().browser;
         let bare = ours.then(|| "--no-sandbox".to_owned());
         let server: Vec<String> = job.config.browser.iter().cloned().chain(path).chain(bare).collect();
         let mut server = server.iter();

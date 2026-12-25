@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+- On Windows the auditor can no longer change or remove your files either. It can read them, but Windows lets it write only to its copy of the commit, its temporary folder, `~/.assay/build`, `~/.assay/cache` and `shared_folders`. Nothing has to be installed. `assay doctor` tries it, and where it does not work no audit takes place. README.md names what it does not cover, such as `AppData\LocalLow`.
+- On Windows the auditor's windows do not appear on your screen, and it cannot reach your clipboard or end your other programs.
+- A run card on Windows that writes elsewhere has to be changed: put shared builds in `~/.assay/build`, or name the folder in `shared_folders`.
+- On Windows `claude` in `config.toml` has to be the full path of `claude.exe`, not a script.
+- `shared_folders` refuses a folder that holds what Assay keeps.
+
 ## 0.3.0
 - On Linux the auditor can no longer change or remove your files. It works in a sandbox: your home folder looks real to it, but its changes there are thrown away after the audit. Before, an auditor that tidied up after a test removed a person's whole project folder.
 - This needs Bubblewrap 0.11 or newer (package `bubblewrap`; Ubuntu 24.04 and Debian 12 have an older one). Without it no audit takes place, and Assay says so. `assay doctor` tries it.

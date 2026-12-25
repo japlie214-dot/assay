@@ -7,10 +7,11 @@
 //! renewed at times, and a renewal that is lost would sign the person out) and `shared_folders`.
 //! Everything else is read-only, `/tmp` and `/run` are empty, and no process outside can be ended.
 //!
-//! Windows has nothing like it: there the auditor has only its instructions.
+//! On Windows the auditor runs at a level that can read everything and change nothing, except in the same
+//! few folders (`sandbox_windows.rs`).
 
 use crate::config::Config;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The folders of one audit, and what it needs to see.
@@ -24,7 +25,10 @@ pub struct Needs<'a> {
 
 /// For the auditor, after its instructions.
 pub const NOTE: &str = if cfg!(windows) {
-    ""
+    "
+## Your surroundings
+You run in a sandbox. You can read everything, but Windows lets you write only in this folder, in TEMP, and in `.assay\\build` in the home folder. One other place is really open, `AppData\\LocalLow` in the home folder: it holds the person's own data, so never change or remove anything there that you did not make. Everywhere else, the registry too, \"Access is denied\" comes from the sandbox: do not try to get around it. When software that you test writes into the home folder or AppData, set USERPROFILE, APPDATA and LOCALAPPDATA to a folder in TEMP for that program. Windows that you open are on a desktop that nobody sees, and there is no clipboard. What fails only because of that is not a finding: name it under what you did not check.
+"
 } else {
     "
 ## Your surroundings
@@ -32,17 +36,41 @@ You run in a sandbox. The home folder looks real, but what you change there is t
 "
 };
 
+/// The folders of `shared_folders`. One that holds the person's own folder would undo everything.
+fn shared(config: &Config, home: &Path) -> Result<Vec<PathBuf>, String> {
+    let one = |text: &String| {
+        let path = match text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\").filter(|_| cfg!(windows))) {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(text),
+        };
+        let say = |why: &str| format!("`shared_folders` in config.toml names {text}, {why}");
+        if !path.is_absolute() {
+            return Err(say("which is not a full path. Write it from the root or ~/ on"));
+        }
+        let path = path.canonicalize().ok().filter(|p| p.is_dir());
+        let path = path.ok_or_else(|| say("but there is no such folder. Make it, or remove the name"))?;
+        if home.canonicalize().is_ok_and(|home| home.starts_with(&path)) {
+            return Err(say("which holds your own home folder. Name a folder that may be lost"));
+        }
+        if crate::files::home().canonicalize().is_ok_and(|own| own.starts_with(&path)) {
+            return Err(say("which holds what Assay keeps. Name a folder that may be lost"));
+        }
+        Ok(path)
+    };
+    config.shared_folders.iter().map(one).collect()
+}
+
 #[cfg(windows)]
-mod system {
-    use super::*;
+#[path = "sandbox_windows.rs"]
+mod system;
 
-    pub fn check(_: &Config, _: Option<&Needs>) -> Result<Option<String>, String> {
-        Ok(None)
-    }
+/// Assay's own words for the process that makes the sandbox; `None` for every other command.
+#[cfg(windows)]
+pub use system::inner;
 
-    pub fn command(program: &Path, _: &Config, _: &Needs) -> Result<Command, String> {
-        Ok(crate::project::quiet(program))
-    }
+#[cfg(not(windows))]
+pub fn inner(_: &[&str]) -> Option<i32> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -50,7 +78,6 @@ mod system {
     use super::*;
     use crate::files;
     use std::ffi::OsString;
-    use std::path::PathBuf;
 
     /// Only a sandbox has it: elsewhere nobody but root can write in `/run`. Assay's own tests run in its
     /// audits, where a second sandbox inside the first is not possible and not needed.
@@ -87,27 +114,6 @@ mod system {
 
     fn real(path: &Path) -> Result<PathBuf, String> {
         path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// The folders of `shared_folders`. One that holds the person's own folder would undo everything.
-    pub(super) fn shared(config: &Config, home: &Path) -> Result<Vec<PathBuf>, String> {
-        let one = |text: &String| {
-            let path = match text.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(text),
-            };
-            let say = |why: &str| format!("`shared_folders` in config.toml names {text}, {why}");
-            if !path.is_absolute() {
-                return Err(say("which is not a full path. Write it from / or ~/ on"));
-            }
-            let path = path.canonicalize().ok().filter(|p| p.is_dir());
-            let path = path.ok_or_else(|| say("but there is no such folder. Make it, or remove the name"))?;
-            if home.starts_with(&path) {
-                return Err(say("which holds your own home folder. Name a folder that may be lost"));
-            }
-            Ok(path)
-        };
-        config.shared_folders.iter().map(one).collect()
     }
 
     fn words(config: &Config, needs: Option<&Needs>) -> Result<Words, String> {
@@ -169,9 +175,9 @@ mod system {
     }
 
     /// Tries it: a file that is written into the person's own folder in there must not be found outside.
-    pub fn check(config: &Config, needs: Option<&Needs>) -> Result<Option<String>, String> {
+    fn try_it(config: &Config, needs: Option<&Needs>) -> Result<String, String> {
         if Path::new(MARK).is_dir() {
-            return Ok(Some("already in the sandbox of an audit".into()));
+            return Ok("already in the sandbox of an audit".into());
         }
         let probe = files::user_folder().join(format!(".assay-probe-{}-{}", std::process::id(), files::now_ms()));
         let mut command = Command::new("bwrap");
@@ -195,11 +201,15 @@ mod system {
                 )
             });
         }
-        Ok(Some("the auditor cannot change your files".into()))
+        Ok("the auditor cannot change your files".into())
+    }
+
+    pub fn check(config: &Config) -> Result<String, String> {
+        try_it(config, None)
     }
 
     pub fn command(program: &Path, config: &Config, needs: &Needs) -> Result<Command, String> {
-        check(config, Some(needs))?;
+        try_it(config, Some(needs))?;
         if Path::new(MARK).is_dir() {
             return Ok(Command::new(program));
         }
@@ -209,9 +219,9 @@ mod system {
     }
 }
 
-/// Whether the sandbox works here, tried for real. `None` where there is none.
-pub fn check(config: &Config) -> Result<Option<String>, String> {
-    system::check(config, None)
+/// Whether the sandbox works here, tried for real.
+pub fn check(config: &Config) -> Result<String, String> {
+    system::check(config)
 }
 
 /// The program, to be started in the sandbox. Where that does not work it is not started at all.
@@ -219,7 +229,7 @@ pub fn command(program: &Path, config: &Config, needs: &Needs) -> Result<Command
     system::command(program, config, needs)
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -229,10 +239,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("home").join("build")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let home = dir.join("home");
-        let ask =
-            |text: &str| system::shared(&Config { shared_folders: vec![text.into()], ..Config::default() }, &home);
+        let ask = |text: &str| shared(&Config { shared_folders: vec![text.into()], ..Config::default() }, &home);
         assert_eq!(ask("~/build").unwrap(), [home.join("build")]);
-        for wrong in ["/", "~/", "~/build/..", "build", "~/nowhere", dir.to_str().unwrap(), home.to_str().unwrap()] {
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        for wrong in [root, "~/", "~/build/..", "build", "~/nowhere", dir.to_str().unwrap(), home.to_str().unwrap()] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
         assert!(crate::files::remove_folder(&dir));

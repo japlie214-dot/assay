@@ -528,11 +528,7 @@ fn doctor() -> Result<i32, String> {
             println!("info  browser: Google Chrome, where it is installed; `browser_path` in config.toml names another")
         }
     }
-    match sandbox::check(&config) {
-        Ok(None) => println!("info  sandbox: there is none on Windows; the auditor has only its instructions"),
-        Ok(Some(text)) => say("sandbox", Ok(text)),
-        Err(why) => say("sandbox", Err(why)),
-    }
+    say("sandbox", sandbox::check(&config));
     let claude = auditor::program(&config)
         .ok_or_else(|| "Claude Code was not found; set `claude` in config.toml to its full path".to_owned());
     say(

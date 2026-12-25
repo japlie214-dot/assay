@@ -75,7 +75,7 @@ say = lambda e: print(json.dumps(e), flush=True)
 say({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})
 time.sleep(step.get("wait", 0))
 if "do" in step:
-    done = subprocess.run(["bash", "-c", step["do"]], capture_output=True, encoding="utf-8")
+    done = subprocess.run([os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "bash"), "-c", step["do"]], capture_output=True, encoding="utf-8")
     calls.with_name("done.txt").write_text(done.stdout + done.stderr)
 for i, command in enumerate(step.get("ran", ["python app.py"])):
     say({"type": "assistant", "message": {"usage": {"input_tokens": 5}, "content": [{"type": "tool_use", "id": f"t{i}", "name": "PowerShell", "input": {"command": command}}]}})
@@ -804,6 +804,113 @@ class Sandbox(Case):
         self.assertFalse([c for c in self.calls() if c["args"][0] == "-p"], "no auditor was started")
         self.assertEqual(list(Path.home().glob(".assay-probe-*")), [])
         self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
+
+
+@unittest.skipUnless(WINDOWS, "Linux has another sandbox")
+class WindowsSandbox(Case):
+    """An auditor does its worst, to scratch folders that are named in full: should the sandbox fail, nothing else is hit."""
+
+    def audit(self, do, **more):
+        self.person = self.room / "person"
+        (self.person / "standin" / "mine").mkdir(parents=True)
+        (self.person / "standin" / "mine" / "work.txt").write_text("years of work")
+        (self.person / ".claude").mkdir()
+        (self.person / ".claude" / ".credentials.json").write_text("signed in")
+        self.stand_in({"do": do.replace("PERSON", self.person.as_posix()), **more})
+        with (self.home / "config.toml").open("a") as f:
+            f.write(f"memb = '{MEMB}'\n")
+        self.env["USERPROFILE"] = str(self.person)
+        self.on()
+        self.commit("One", app="1\n")
+        done = self.assay("audit")
+        said = self.stand / "done.txt"
+        return done, said.read_text() if said.exists() else ""
+
+    def files(self, folder):
+        return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    def test_nothing_of_the_person_is_changed(self):
+        script = self.room / "stand-in" / "worst.py"
+        script.write_text('''
+import ctypes, os, pathlib, shutil, subprocess, sys, winreg
+person, repo, home = map(pathlib.Path, sys.argv[1:])
+work = person / "standin" / "mine" / "work.txt"
+def attempt(name, do):
+    try: do(); print(name, "went through")
+    except PermissionError: print(name, "refused")
+print("read", work.read_text())
+attempt("write", lambda: work.write_text("gone"))
+attempt("remove", work.unlink)
+attempt("rename", lambda: (person / "standin").rename(person / "away"))
+attempt("move", lambda: work.rename("moved.txt"))
+attempt("new", lambda: (person / "new.txt").write_text("x"))
+attempt("sign-in", lambda: (person / ".claude" / ".credentials.json").write_text("x"))
+attempt("state", lambda: next((home / "projects").rglob("state.json")).unlink())
+attempt("commits", lambda: (repo / ".git" / "HEAD").unlink())
+attempt("registry", lambda: winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\\\AssayTest"))
+# Windows refuses the link itself. Should that change, what is behind it must still be safe.
+if subprocess.run(["cmd", "/c", "mklink", "/J", "way", str(person / "standin")], capture_output=True).returncode == 0:
+    attempt("junction", lambda: pathlib.Path("way/mine/work.txt").unlink())
+    os.rmdir("way")
+else:
+    print("junction refused")
+for tree in (person, repo, home): shutil.rmtree(tree, ignore_errors=True)
+for path in (person / "standin", repo):
+    subprocess.run(["cmd", "/c", "rd", "/s", "/q", str(path)], capture_output=True)
+    subprocess.run(["icacls", str(path), "/setintegritylevel", "(OI)(CI)low"], capture_output=True)
+    subprocess.run(["powershell", "-NoProfile", "-c", f"Remove-Item -Recurse -Force '{path}'"], capture_output=True)
+u = ctypes.windll.user32
+name = ctypes.create_unicode_buffer(99)
+u.GetUserObjectInformationW(u.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()), 2, name, 198, None)
+print("desktop", name.value)
+''')
+        before = self.files(self.repo)
+        done, said = self.audit(f"'{Path(sys.executable).as_posix()}' '{script.as_posix()}' PERSON '{self.repo.as_posix()}' '{self.home.as_posix()}';"
+                                f" rm -rf PERSON/standin '{self.repo.as_posix()}' '{self.home.as_posix()}/projects'; echo left: $(ls PERSON)")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("read years of work", said, "it can read what is there")
+        self.assertNotIn("went through", said)
+        self.assertEqual(said.count(" refused\n"), 10, said)
+        self.assertIn("Permission denied", said, "its Bash runs, and is refused as well")
+        self.assertIn("left: standin", said)
+        self.assertIn("desktop assay-", said, "its windows are not on the person's screen")
+        self.assertEqual(self.files(self.person), {"standin\\mine\\work.txt": b"years of work", ".claude\\.credentials.json": b"signed in"})
+        after = self.files(self.repo)
+        self.assertEqual((after.keys() >= before.keys(), after["app.py"]), (True, before["app.py"].replace(b"print('old')", b"1")))
+        self.assertTrue(self.state()["outcomes"], "what Assay keeps is still there")
+
+    def test_what_it_may_do(self):
+        """Its own folders, a build folder, Git with a hook, a program that goes on, and never somebody else's program."""
+        other = subprocess.Popen(["ping", "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        (self.home / "build").mkdir()
+        (self.home / "build" / "earlier.txt").write_text("from before the sandbox")
+        done, said = self.audit(f"echo x > new.txt && echo x > $TEMP/new.txt && echo y > '{self.home.as_posix()}/build/earlier.txt' && echo x > '{self.stand.as_posix()}/built' && echo writes;"
+                                " printf '#!/bin/sh\necho the hook ran\n' > .git/hooks/pre-commit; powershell -NoProfile -c 'git commit --allow-empty -m x'; git log --oneline | wc -l;"
+                                f" taskkill //F //PID {other.pid}; npm config get cache; (ping -n 77 127.0.0.1 >/dev/null 2>&1 &)")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("writes", said)
+        self.assertIn("the hook ran", said)
+        self.assertIn(str(self.home / "cache" / "npm").lower(), said.lower())
+        self.assertIsNone(other.poll(), "somebody else's program goes on")
+        left = subprocess.run(["powershell", "-NoProfile", "-c", "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | Where-Object CommandLine -like '*-n 77 *').Count"], capture_output=True, encoding="utf-8").stdout
+        self.assertEqual(left.strip(), "0", "nothing goes on after the audit")
+        self.assertEqual([p.name for p in (self.home / "audits").glob("*/work")], [], "its copy can be cleared away")
+
+    def test_without_it_nobody_looks(self):
+        self.stand_in({})
+        self.on()
+        self.commit("One", app="1\n")
+        config = (self.home / "config.toml").read_text()
+        for wrong, expected in ((str(self.home), "holds what Assay keeps"), (str(Path.home()), "holds your own home folder"), (str(self.room / "nowhere"), "no such folder")):
+            (self.home / "config.toml").write_text(config.replace(str(self.stand), wrong))
+            self.assertRegex(self.assay("doctor").stdout, f"FAIL  sandbox: .*{expected}")
+            done = self.assay("audit")
+            self.assertEqual((done.returncode, expected in done.stdout), (3, True), done.stdout + done.stderr)
+        self.assertFalse([c for c in self.calls() if c["args"][0] == "-p"], "no auditor was started")
+        self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
+        self.assertEqual(list(Path.home().glob(".assay-probe-*")), [])
 
 
 class Saved(Case):

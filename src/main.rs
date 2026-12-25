@@ -58,8 +58,12 @@ pub fn runnable(text: &str) -> String {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Not `args`, which ends the process at a name that is no proper Unicode.
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(code) = sandbox::inner(&words) {
+        std::process::exit(code);
+    }
     if let ["hook", name] = words.as_slice() {
         std::process::exit(hooks::run(name));
     }
