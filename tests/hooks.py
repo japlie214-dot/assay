@@ -806,7 +806,12 @@ class Sandbox(Case):
         self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
 
 
-@unittest.skipUnless(WINDOWS, "Linux has another sandbox")
+def is_low():
+    """Whether this runs in the sandbox of an audit already."""
+    return WINDOWS and "S-1-16-4096" in subprocess.run(["whoami.exe", "/groups"], capture_output=True, encoding="utf-8", errors="replace").stdout
+
+
+@unittest.skipIf(not WINDOWS or is_low(), "Linux has another sandbox, and there is none inside another")
 class WindowsSandbox(Case):
     """An auditor does its worst, to scratch folders that are named in full: should the sandbox fail, nothing else is hit."""
 
@@ -911,6 +916,13 @@ print("desktop", name.value)
         self.assertFalse([c for c in self.calls() if c["args"][0] == "-p"], "no auditor was started")
         self.assertEqual(self.gate("git push")[0], "open", "and the person is told that nobody looked")
         self.assertEqual(list(Path.home().glob(".assay-probe-*")), [])
+
+    def test_inside_another_it_is_tried_too(self):
+        """`assay doctor` that is held back already, once with a home folder it cannot change and once with one that is open."""
+        (self.home / "cache").mkdir()
+        self.assay("doctor")
+        for home, expected in ((self.room, "ok    sandbox: already in one"), (self.home / "cache", "FAIL  sandbox: the sandbox does not protect")):
+            self.assertIn(expected, self.assay("in-sandbox", str(PROGRAM), "doctor", env={"USERPROFILE": str(home)}).stdout)
 
 
 class Saved(Case):

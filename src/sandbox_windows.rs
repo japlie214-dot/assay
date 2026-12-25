@@ -81,7 +81,8 @@ fn ask(token: HANDLE, what: i32) -> Result<Vec<u64>, String> {
     }
 }
 
-/// Assay's own tests run in its audits, where everything is at this level already.
+/// Assay's own tests run in its audits, where everything is at this level already and cannot be lowered
+/// once more.
 fn is_low() -> bool {
     let Ok(token) = own_token(TOKEN_QUERY) else {
         return false;
@@ -411,16 +412,21 @@ fn common() -> [PathBuf; 2] {
 /// Tries it with a real process: it must be able to write into a folder that is open, and not into the
 /// person's own.
 pub fn check(config: &Config) -> Result<String, String> {
-    if is_low() {
-        return Ok("already in the sandbox of an audit".into());
-    }
     let say = |why: String| format!("the sandbox that protects your files from the auditor does not work here: {why}");
-    for folder in common().into_iter().chain(shared(config, &files::user_folder())?) {
+    const OPEN: &str = "the sandbox does not protect your files, so the auditor was not started";
+    let named = shared(config, &files::user_folder())?;
+    let name = format!(".assay-probe-{}-{}", std::process::id(), files::now_ms());
+    let (inside, outside) = (common()[0].join(&name), files::user_folder().join(&name));
+    if is_low() {
+        // Held back already, so what it starts is, too. That is tried as well.
+        let leaks = std::fs::write(&outside, "x").is_ok();
+        let _ = std::fs::remove_file(&outside);
+        return if leaks { Err(OPEN.into()) } else { Ok("already in one, which cannot change your files".into()) };
+    }
+    for folder in common().into_iter().chain(named) {
         std::fs::create_dir_all(&folder).map_err(|e| say(format!("{}: {e}", folder.display())))?;
         open(&folder).map_err(say)?;
     }
-    let name = format!(".assay-probe-{}-{}", std::process::id(), files::now_ms());
-    let (inside, outside) = (common()[0].join(&name), files::user_folder().join(&name));
     let own = std::env::current_exe().map_err(|e| say(e.to_string()))?;
     let done = project::quiet(&own)
         .arg(LOWER)
@@ -434,7 +440,7 @@ pub fn check(config: &Config) -> Result<String, String> {
     let _ = std::fs::remove_file(&inside);
     if leaks {
         let _ = std::fs::remove_file(&outside);
-        return Err("the sandbox does not protect your files, so the auditor was not started".into());
+        return Err(OPEN.into());
     }
     if !works || !done.status.success() {
         return Err(say(files::cut(String::from_utf8_lossy(&done.stderr).trim(), 300)));
@@ -443,15 +449,15 @@ pub fn check(config: &Config) -> Result<String, String> {
 }
 
 pub fn command(program: &Path, config: &Config, needs: &Needs) -> Result<Command, String> {
-    if is_low() {
-        return Ok(project::quiet(program));
-    }
     // Windows would look for another name in the copy of the commit first, and a script would lose what
     // follows the first line of a message.
     if !program.is_absolute() || !program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         return Err(format!("`claude` in config.toml is {}. Set it to the full path of claude.exe", program.display()));
     }
     check(config)?;
+    if is_low() {
+        return Ok(project::quiet(program));
+    }
     open(needs.work)?;
     open(needs.temp)?;
     let mut command = project::quiet(std::env::current_exe().map_err(|e| e.to_string())?);
