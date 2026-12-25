@@ -764,6 +764,16 @@ class Sandbox(Case):
         self.assertIn("Read-only", said)
         self.assertEqual(subprocess.run(["pgrep", "-fx", "sleep 301"], capture_output=True).stdout, b"", "nothing goes on after the audit")
 
+    @unittest.skipUnless(shutil.which("dbus-run-session"), "D-Bus is not installed")
+    def test_a_private_desktop_can_start(self):
+        """A D-Bus of its own starts services there. An audit of a desktop program could not test it without that."""
+        service = self.room / "stand-in" / "dbus-1" / "services" / "org.example.Assay.service"
+        service.parent.mkdir(parents=True)
+        service.write_text(f"[D-BUS Service]\nName=org.example.Assay\nExec=/usr/bin/touch {self.stand}/started\n")
+        ask = "dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.StartServiceByName string:org.example.Assay uint32:0"
+        _, said = self.audit(f"XDG_DATA_DIRS={self.stand}:/usr/share timeout 20 dbus-run-session -- {ask}")
+        self.assertTrue((self.stand / "started").exists(), said)
+
     def test_without_it_nobody_looks(self):
         """No bwrap, one that is too old, one that protects nothing, and a shared folder that would undo it all."""
         self.stand_in({})
