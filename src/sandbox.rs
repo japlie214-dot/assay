@@ -124,6 +124,9 @@ mod system {
         for name in ["/run/systemd/resolve", "/run/NetworkManager", "/run/resolvconf"] {
             words.mount("--ro-bind-try", Path::new(name));
         }
+        // Answers whether a program may do something, and is asked by writing: without it a private D-Bus
+        // starts nothing on Ubuntu, and so no window manager does.
+        words.mount("--bind-try", Path::new("/sys/kernel/security/apparmor/.access"));
         if let Some(own) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| Path::new(d).starts_with("/run")) {
             words.plain(&["--perms", "0700", "--dir"]);
             words.0.push(own);
