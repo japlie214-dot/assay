@@ -98,6 +98,7 @@ settle_seconds = 15        # quick commits become one audit
 - A project with `Browser: yes` needs Google Chrome, or another browser built on Chromium. On Linux, Helium, Brave, Edge, Vivaldi and Chromium are found by themselves; for any other, put the full path in `browser_path`. The auditor's browser has an empty profile, never yours. Without it the auditor says that the browser did not start.
 - A push is read from the text of the command. Seen are also a git alias, a variable set in the same command, a loop over names, and text given to a shell, as in `printf 'git push' | sh`. Not seen: a push inside a script file, a `make` target or a program, in a here-document for Python or another language, on another machine through `ssh`, or in a submodule.
 - After `(cd ../other && …); git push` the push is judged by the project in `../other`. When only the shell knows the folder, as in `cd $(mktemp -d)`, the push goes on, and Assay says that it did not check it.
+- For a branch that only the shell knows, as in `git push origin $b`, the current branch is judged. When that has passed but another branch has not, the push goes on, and Assay says that it did not check it.
 - Whether a test became weaker is first looked for in the diff by a program, which knows the usual words of a few languages. The auditor judges what it finds. A test that got weaker in another way has only the auditor's own eyes.
 
 ## Build

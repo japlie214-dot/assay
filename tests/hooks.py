@@ -1181,6 +1181,27 @@ class Saved(Case):
         self.assertEqual(kind, "open")
         self.assertIn("only the shell knows which folder `$(mktemp -d)` is. No audit took place.", text)
 
+    def test_a_branch_that_only_the_shell_knows(self):  # the release audit of 0.5.1 found it silent
+        self.stand_in({})
+        self.on()
+        self.commit("One", app="1\n")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        loop = 'for b in $(git for-each-ref --format="%(refname:short)" refs/heads); do git push origin $b; done'
+        for command in (loop, "git push origin $BR"):
+            self.assertIsNone(self.gate(command), "every branch has passed")
+        self.git("switch", "-qc", "feature")
+        self.commit("Two", app="2\n")
+        self.assertEqual(self.gate("git push origin $BR")[0], "deny", "nearly always it is the current one")
+        self.git("switch", "-q", "main")
+        for command in (loop, "git push origin $BR", "git branch --format='%(refname:short)' | xargs git push origin", "git branch | xargs -I{} git push origin {}",
+                        "python3 -c 'import subprocess; subprocess.run([\"git\", \"push\", \"origin\", b])'"):
+            kind, text = self.gate(command) or ("silent", "")
+            self.assertEqual(kind, "open", command)
+            self.assertIn("not every branch here has passed. No audit took place.", text)
+        for command in ('git push origin "$(git branch --show-current)"', "git push origin $(git rev-parse --abbrev-ref HEAD)", "git push origin main", "git push"):
+            self.assertIsNone(self.gate(command), command)
+        self.assertEqual(self.gate("python3 -c 'import os; os.system(\"git push origin feature\")'")[0], "deny")
+
 
 class Swarm(Case):
     """Several agents at once in one project, each in a worktree of its own, as subagents work."""

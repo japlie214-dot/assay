@@ -276,15 +276,13 @@ fn one(words: &[String], came: Option<&str>, place: &mut Place, found: &mut Vec<
     }
     let name = program.as_str();
     let more: Vec<String>;
-    // `echo push | xargs git`
-    if let Some(came) = came
-        && words.iter().take(words.len() - rest.len()).any(|w| base(w) == "xargs")
-    {
-        more = rest.iter().cloned().chain(came.split_whitespace().map(str::to_owned)).collect();
+    // `echo push | xargs git`. What another command prints is not known.
+    if name == "git" && words.iter().take(words.len() - rest.len()).any(|w| base(w) == "xargs") {
+        let added = came.unwrap_or("$xargs").split_whitespace().map(str::to_owned);
+        more = rest.iter().cloned().chain(added).collect();
         rest = &more;
     }
     let mut text = |text: &str| read(text, place.clone(), found, depth + 1, is_powershell);
-    let push = |dir: &Option<PathBuf>| Step { act: Act::Push(Vec::new()), dir: dir.clone() };
     match name {
         "popd" => place.dir = place.left.pop().flatten(),
         "cd" if rest.first().is_some_and(|w| w == "-") => {
@@ -391,8 +389,8 @@ fn one(words: &[String], came: Option<&str>, place: &mut Place, found: &mut Vec<
         }
         name if LANGUAGES.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) => {
             let flag = rest.iter().position(|w| ["-c", "-e", "-r", "--eval", "eval"].contains(&w.as_str()));
-            if flag.and_then(|at| rest.get(at + 1)).is_some_and(|code| starts_a_push(code)) {
-                found.push(push(&place.dir));
+            if let Some(words) = flag.and_then(|at| rest.get(at + 1)).and_then(|code| push_in_code(code)) {
+                found.push(Step { act: Act::Push(words), dir: place.dir.clone() });
             }
         }
         _ => {}
@@ -422,23 +420,50 @@ fn split_by_env(words: &[String]) -> Option<String> {
     None
 }
 
-/// Whether code in another language starts `git push`: `subprocess.run(["git", "push"])`,
+/// The words after `git push` in code of another language that starts it: `subprocess.run(["git", "push"])`,
 /// `execSync('git push')`. A text that only mentions it is given to no such function.
-fn starts_a_push(code: &str) -> bool {
-    let glue = |c: char| c.is_whitespace() || "\"'`,([{".contains(c);
-    code.match_indices("git").any(|(at, _)| {
+fn push_in_code(code: &str) -> Option<Vec<String>> {
+    let is_quote = |c: char| "\"'`".contains(c);
+    let glue = |c: char| c.is_whitespace() || is_quote(c) || ",([{".contains(c);
+    code.match_indices("git").find_map(|(at, _)| {
         let after = &code[at + 3..];
         let next = after.trim_start_matches(glue);
-        let is_push = next.len() < after.len()
-            && next.strip_prefix("push").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '-'));
+        let rest = next.strip_prefix("push").filter(|_| next.len() < after.len())?;
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '-') {
+            return None;
+        }
         let before = code[..at].trim_end_matches(glue);
         let call = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default().to_lowercase();
         let is_call =
             ["system", "run", "call", "check_call", "check_output", "popen", "getoutput", "passthru", "output"]
                 .contains(&call.as_str())
                 || ["exec", "spawn", "shell_exec"].iter().any(|c| call.starts_with(c));
-        is_push && before.len() < at && is_call
+        if before.len() == at || !is_call {
+            return None;
+        }
+        // One text for the shell, or a list in which a word without quotes is a variable.
+        let Some(list) = rest.strip_prefix(is_quote).filter(|_| after.starts_with(is_quote)) else {
+            return Some(rest.split(is_quote).next()?.split_whitespace().map(str::to_owned).collect());
+        };
+        let words = list.split([']', ')']).next()?.split(',').map(str::trim).filter(|w| !w.is_empty());
+        Some(
+            words
+                .map(|w| if w.starts_with(is_quote) { w.trim_matches(is_quote).to_owned() } else { format!("${w}") })
+                .collect(),
+        )
     })
+}
+
+/// `$(git branch --show-current)` and its like.
+pub fn is_current_branch(name: &str) -> bool {
+    let command = name.strip_prefix("$(").and_then(|n| n.strip_suffix(')')).unwrap_or_default();
+    [
+        "git branch --show-current",
+        "git rev-parse --abbrev-ref HEAD",
+        "git symbolic-ref --short HEAD",
+        "git rev-parse HEAD",
+    ]
+    .contains(&command.trim())
 }
 
 /// `assay allow`, also where the program cannot be read, as in `& $a allow`. Then something else has to say
@@ -1049,6 +1074,13 @@ mod tests {
         assert_eq!(acts("b=dev; git push origin $b"), [push(&["origin", "dev"])]);
         assert_eq!(acts("all='origin dev'; git push $all"), [push(&["origin", "dev"])]);
         assert_eq!(acts("echo dev | xargs git push origin"), [push(&["origin", "dev"])]);
+        assert_eq!(acts("git branch | xargs git push origin"), [push(&["origin", "$xargs"])]);
+        for code in ["os.system(\"git push origin dev\")", "run([\"git\", \"push\", \"origin\", \"dev\"], check=True)"]
+        {
+            assert_eq!(acts(&format!("python3 -c '{code}'")), [push(&["origin", "dev"])], "{code}");
+        }
+        assert_eq!(acts("python3 -c 'run(\"git push\", shell=True, check=True)'"), [push(&[])]);
+        assert_eq!(acts("python3 -c 'run([\"git\", \"push\", \"origin\", b])'"), [push(&["origin", "$b"])]);
         assert_eq!(acts("git -c alias.p='push origin' p dev"), [push(&["origin", "dev"])]);
         let both = [push(&["origin", "main"]), push(&["origin", "dev"])];
         assert_eq!(acts("for b in main dev; do git push origin $b; done"), both);

@@ -69,7 +69,8 @@ pub fn before(event: &Event) -> Result<Answer, String> {
             return Ok(deny("Assay checks a commit before it is pushed, and this command makes one and pushes it at once. Commit first; the push opens when the commit has passed.".into()));
         }
         let state = State::read(&project.dir())?;
-        for (commit, release) in targets(&project.repo, &step.act) {
+        let (commits, unknown) = targets(&project.repo, &step.act);
+        for (commit, release) in commits {
             let (why, is_judged) = match judge(&project, &state, &commit, release)? {
                 Say::Go => {
                     // What is written down here only decides who is woken later, never about the push.
@@ -104,6 +105,12 @@ pub fn before(event: &Event) -> Result<Answer, String> {
                 note_error("gate", &e);
             }
             return Ok(deny(why));
+        }
+        if let Some(name) = unknown
+            && has_unchecked_branch(&project.repo, &state)?
+        {
+            unchecked =
+                Some(format!("only the shell knows which branch `{name}` is, and not every branch here has passed"));
         }
     }
     unchecked.map_or_else(|| Ok(Answer::default()), Err)
@@ -140,8 +147,25 @@ fn without_aliases(mut steps: Vec<Step>, here: &Path) -> Result<Vec<Step>, Strin
     Ok(steps)
 }
 
-/// The commits that would leave this machine, and whether that is a release.
-fn targets(repo: &Repo, act: &Act) -> Vec<(String, bool)> {
+fn has_unchecked_branch(repo: &Repo, state: &State) -> Result<bool, String> {
+    let all = repo.git(&["for-each-ref", "--format=%(objectname)", "refs/heads"])?;
+    for commit in all.lines() {
+        if !state.unchecked(repo, commit)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The commits that would leave this machine, and whether that is a release. Then the name of a branch that
+/// only the shell knows: the current commit stands for it, because nearly always it is that one.
+fn targets(repo: &Repo, act: &Act) -> (Vec<(String, bool)>, Option<String>) {
+    let mut unknown = None;
+    let commits = commits(repo, act, &mut unknown);
+    (commits, unknown)
+}
+
+fn commits(repo: &Repo, act: &Act, unknown: &mut Option<String>) -> Vec<(String, bool)> {
     let head = || repo.head().map(|h| (h, false)).into_iter().collect::<Vec<_>>();
     let tagged = |mut list: Vec<(String, bool)>| {
         for (commit, release) in &mut list {
@@ -199,9 +223,11 @@ fn targets(repo: &Repo, act: &Act) -> Vec<(String, bool)> {
                         && repo.commit(&format!("refs/heads/{source}")).is_err();
                 if let Ok(commit) = repo.commit(source) {
                     out.push((commit, is_tag));
-                } else if source.contains(['$', '`', '{', '%']) {
-                    // Only the shell knows the name; nearly always it is the current branch.
+                } else if shell::is_current_branch(source) {
                     out.extend(head());
+                } else if source.contains(['$', '`', '{', '%']) {
+                    out.extend(head());
+                    *unknown = Some(source.to_owned());
                 }
                 // Any other name git does not know is git's to refuse.
             }
