@@ -88,8 +88,9 @@ pub fn after(event: &Event) -> Result<Answer, String> {
     })
 }
 
-/// A pass wakes the agent, and most of the time there is nothing left to do.
-const GO_ON: &str = "If something waited for this, go on with it now. If not, end your turn without a word about it: a pass is no request to push, and the user need not hear of it.";
+/// A pass wakes the agent, and most of the time there is nothing left to do. Claude Code does not accept a turn
+/// without a visible answer: it asks once more. So one line is asked for, and not silence.
+const GO_ON: &str = "If something waited for this, go on with it now. If not, answer only `Assay passed.` and end your turn. A pass is no request to push, so do not offer it either.";
 
 /// The agent hears this one, and silence toward the person would look like a pass.
 const TELL_THEM: &str = "Tell the user in one sentence that nobody has checked it, and why.";

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.2
+- After a pass for which nothing waited, the agent answers with one short line, "Assay passed.". Before, it was asked to say nothing, which Claude Code does not accept: it asked for an answer again, so each such pass cost two requests to the model, and the line that came was longer.
+
 ## 0.5.1
 - The agent is told when its newest commit has passed, once, and goes on with what waited for it. Before, only problems woke it, and a pass was told only when a push had been held back: an agent could go on waiting for a result that was already there. This costs one short request to the model for each pass. An earlier commit whose work went on wakes nobody.
 - When no audit took place, the agent is told as well, and asked to tell you. Before, that was only a line beside the chat, unless a push was waiting.

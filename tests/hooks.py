@@ -1103,7 +1103,9 @@ class Saved(Case):
         done = self.tool("git commit")
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertIn(f"Assay passed {one[:7]}. It may be pushed.", done.stderr)
-        self.assertIn("a pass is no request to push", done.stderr)
+        self.assertIn("A pass is no request to push", done.stderr)
+        # Silence is not accepted by Claude Code, which would ask the model a second time.
+        self.assertIn("answer only `Assay passed.`", done.stderr)
         again = self.tool("git status")
         self.assertEqual((again.returncode, again.stdout, again.stderr), (0, "", ""))
         self.assertNotIn("Assay passed", self.session()[0])
