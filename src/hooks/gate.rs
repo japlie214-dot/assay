@@ -6,9 +6,10 @@ use crate::files::note_error;
 use crate::memb::{self, Memb};
 use crate::project::{Project, Repo, short};
 use crate::runner;
-use crate::shell::{self, Act};
+use crate::shell::{self, Act, Step};
 use crate::state::{End, State};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn deny(why: String) -> Answer {
@@ -40,12 +41,13 @@ enum Say {
 pub fn before(event: &Event) -> Result<Answer, String> {
     let command = event.input("command");
     // Nearly every command ends here.
-    if !["push", "release", "merge", "allow"].iter().any(|w| command.contains(w)) {
+    if !["push", "release", "merge", "allow", "git"].iter().any(|w| command.contains(w)) {
         return Ok(Answer::default());
     }
     let mut commits_first = false;
     let mut unchecked = None;
-    for step in shell::steps(command, event.text("tool_name") == "PowerShell") {
+    let steps = shell::steps(command, event.text("tool_name") == "PowerShell");
+    for step in without_aliases(steps, &event.folder())? {
         if step.act == Act::Allow {
             return Ok(deny("Only the user can let a commit through without a pass. Give them the command to type here themselves with `! ` in front, and say what is still open.".into()));
         }
@@ -53,7 +55,15 @@ pub fn before(event: &Event) -> Result<Answer, String> {
             commits_first = true;
             continue;
         }
-        let folder = step.dir.map_or_else(|| event.folder(), |d| event.folder().join(d));
+        let folder = in_folder(&event.folder(), step.dir.as_deref());
+        // It may be any folder. This one's project speaks up, so that it does not look like a pass.
+        if shell::is_unknown(&folder) {
+            if Project::of(&event.folder())?.is_some() {
+                let name = step.dir.unwrap_or_default();
+                unchecked = Some(format!("only the shell knows which folder `{}` is", name.display()));
+            }
+            continue;
+        }
         let Some(project) = Project::of(&folder)? else { continue };
         if commits_first {
             return Ok(deny("Assay checks a commit before it is pushed, and this command makes one and pushes it at once. Commit first; the push opens when the commit has passed.".into()));
@@ -97,6 +107,37 @@ pub fn before(event: &Event) -> Result<Answer, String> {
         }
     }
     unchecked.map_or_else(|| Ok(Answer::default()), Err)
+}
+
+fn in_folder(here: &Path, dir: Option<&Path>) -> PathBuf {
+    dir.map_or_else(|| here.to_path_buf(), |d| here.join(d))
+}
+
+/// The steps with every alias of git replaced by what it stands for in that repository. An alias may name
+/// another one; more than a few in a row is a circle.
+fn without_aliases(mut steps: Vec<Step>, here: &Path) -> Result<Vec<Step>, String> {
+    for _ in 0..4 {
+        if !steps.iter().any(|s| matches!(s.act, Act::Alias(..))) {
+            break;
+        }
+        let mut read = Vec::new();
+        for step in steps {
+            let Act::Alias(name, rest) = &step.act else {
+                read.push(step);
+                continue;
+            };
+            let folder = in_folder(here, step.dir.as_deref());
+            let project = if shell::is_unknown(&folder) { None } else { Project::of(&folder)? };
+            // No such alias: git refuses it, or starts a program that is not looked into.
+            let value = project.and_then(|p| p.repo.git(&["config", "--get", &format!("alias.{name}")]).ok());
+            if let Some(value) = value {
+                read.extend(shell::alias(&value, rest, step.dir.clone()));
+            }
+        }
+        steps = read;
+    }
+    steps.retain(|s| !matches!(s.act, Act::Alias(..)));
+    Ok(steps)
 }
 
 /// The commits that would leave this machine, and whether that is a release.
@@ -156,10 +197,13 @@ fn targets(repo: &Repo, act: &Act) -> Vec<(String, bool)> {
                 let is_tag = source.starts_with("refs/tags/")
                     || repo.commit(&format!("refs/tags/{source}")).is_ok()
                         && repo.commit(&format!("refs/heads/{source}")).is_err();
-                // A name git does not know is git's to refuse.
                 if let Ok(commit) = repo.commit(source) {
                     out.push((commit, is_tag));
+                } else if source.contains(['$', '`', '{', '%']) {
+                    // Only the shell knows the name; nearly always it is the current branch.
+                    out.extend(head());
                 }
+                // Any other name git does not know is git's to refuse.
             }
             if has(&["--tags", "--follow-tags"]) {
                 out.extend(head());
@@ -167,7 +211,7 @@ fn targets(repo: &Repo, act: &Act) -> Vec<(String, bool)> {
             }
             out
         }
-        Act::Commit | Act::Allow => Vec::new(),
+        Act::Commit | Act::Allow | Act::Alias(..) => Vec::new(),
     }
 }
 

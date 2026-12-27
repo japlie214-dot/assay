@@ -51,6 +51,24 @@ BASH = [
     'echo "C:\\x\\\\"',
     'echo a \\\n  b',
     'true',
+    "printf 'git push' | sh",
+    "printf 'git push' | cat",
+    "echo 'git push' | bash -e",
+    'echo push | xargs git',
+    "bash <<< 'git push'",
+    "cat <<'EOF' | bash\ngit push\nEOF",
+    "env -S 'git push'",
+    'setsid -w git push',
+    'find . -maxdepth 0 -exec git push \\;',
+    "find . -maxdepth 0 -exec echo 'git push' {} \\;",
+    '{ g=git; $g push; }',
+    "{ c='git push'; $c; }",
+    "{ c='git push'; echo \"$c\"; }",
+    'for g in git; do $g push; done',
+    "bash -c $'true\\ngit push'",
+    '$(which git) push',
+    "python3 -c 'import os; os.system(\"git push\")'",
+    "python3 -c 'print(\"git push\")'",
 ]
 POWERSHELL = [
     'git push',
@@ -84,8 +102,13 @@ POWERSHELL = [
     'echo b # c; git push',
     'switch (1) { 1 { echo c } }',
 ]
-RUN_BASH = """for n in $(seq 0 COUNT); do
-  ( git() { echo x >> "$n.ran"; }; bash -n $n.txt 2>/dev/null || touch $n.bad; . ./$n.txt ) >/dev/null 2>&1 </dev/null
+RUN_BASH = """mkdir bin
+printf '#!/bin/sh\\n[ "$1" != push ] || echo x >> "$RAN"\\n' > bin/git
+chmod +x bin/git
+export PATH="$PWD/bin:$PATH"
+for n in $(seq 0 COUNT); do
+  export RAN="$PWD/$n.ran"
+  ( bash -n $n.txt 2>/dev/null || touch $n.bad; . ./$n.txt ) >/dev/null 2>&1 </dev/null
 done
 """
 RUN_POWERSHELL = """$folder = $PSScriptRoot

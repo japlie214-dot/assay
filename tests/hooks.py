@@ -1094,6 +1094,23 @@ class Saved(Case):
         self.commit("Two", app="2\n")
         self.assertEqual(self.tool("git commit").returncode, 0)
 
+    def test_aliases_and_unknown_names(self):
+        self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
+        self.on()
+        self.git("config", "alias.p", "push")
+        self.git("config", "alias.up", "!git fetch; git p origin")
+        self.git("config", "alias.st", "status")
+        self.commit("One", app="1\n")
+        self.assertEqual(self.assay("audit").returncode, 1)
+        for command in ("git p", "git up main", "git push origin $branch", 'git push origin "$(git branch --show-current)"', "b=main; git push origin $b",
+                        "for b in main; do git push origin $b; done", 'cd "$(git rev-parse --show-toplevel)" && git push', "printf 'git push' | sh"):
+            self.assertEqual((self.gate(command) or ["went"])[0], "deny", command)
+        for command in ("git st", "git nothing-of-this-name", "echo 'git push' | cat", "git push origin no-such-branch"):
+            self.assertIsNone(self.gate(command), command)
+        kind, text = self.gate("cd $(mktemp -d) && git push")
+        self.assertEqual(kind, "open")
+        self.assertIn("only the shell knows which folder `$(mktemp -d)` is. No audit took place.", text)
+
 
 class Swarm(Case):
     """Several agents at once in one project, each in a worktree of its own, as subagents work."""
