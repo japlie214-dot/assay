@@ -95,13 +95,6 @@ pub fn needed(files: &[String], diff: &str) -> Depth {
     if code.is_empty() || only_comments(diff) {
         return Depth::Read;
     }
-    let is_test = |f: &str| {
-        let f = f.to_lowercase();
-        f.split('/').any(|p| p == "tests" || p == "test" || p == "__tests__")
-            || f.rsplit('/').next().is_some_and(|n| {
-                n.starts_with("test_") || n.contains("_test.") || n.contains(".test.") || n.contains(".spec.")
-            })
-    };
     if code.iter().filter(|f| !is_test(f)).any(|f| is_seen(f)) {
         return Depth::Journey;
     }
@@ -121,6 +114,14 @@ pub fn needed(files: &[String], diff: &str) -> Depth {
     Depth::Test
 }
 
+pub fn is_test(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path.split('/').any(|p| p == "tests" || p == "test" || p == "__tests__")
+        || path.rsplit('/').next().is_some_and(|n| {
+            n.starts_with("test_") || n.contains("_test.") || n.contains(".test.") || n.contains(".spec.")
+        })
+}
+
 fn name_and_ending(path: &str) -> (String, String) {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     match name.rsplit_once('.') {
@@ -129,7 +130,7 @@ fn name_and_ending(path: &str) -> (String, String) {
     }
 }
 
-fn is_text(path: &str) -> bool {
+pub fn is_text(path: &str) -> bool {
     // An agent's skill or prompt is a program written in words.
     let lower = path.to_lowercase();
     if lower.ends_with("skill.md") || lower.split('/').any(|p| p == "commands" || p == "agents" || p == "prompts") {

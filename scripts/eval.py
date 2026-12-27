@@ -2,7 +2,7 @@
 """Scores Assay's auditor on cases with a known answer.
 
     python scripts/eval.py --check               # no auditor: build every case and run its own tests
-    python scripts/eval.py                       # all 49 cases
+    python scripts/eval.py                       # all 51 cases
     python scripts/eval.py --cases B,C           # by the start of their names
     python scripts/eval.py --cases H03 --keep    # keep the folders, to read the case and the transcript
 

@@ -42,6 +42,7 @@ The auditor proposes; the program `assay` decides whether the verdict counts:
 
 - The auditor is given the whole case at once: what you asked for, the change, the identity, the run card, and what the agent did. A part that is too long is shortened, and says where all of it is.
 - It hears you wherever you were heard: when the chat stood in another project that Assay is switched on for, when you pressed a button, and, for a short answer such as "yes", what the agent had said before it.
+- When a change removes checks or a test file, switches a test off, or silences a linter, a program lists these places for the auditor, which has to look at each one.
 - What changed in the identity or the run card since the last pass is shown to it, because no commit holds that.
 - A pass without the commands that its depth asks for is refused.
 - An identity finding must quote a line that is really in the identity text. Otherwise it becomes a remark, and remarks never block.
@@ -97,6 +98,7 @@ settle_seconds = 15        # quick commits become one audit
 - A project with `Browser: yes` needs Google Chrome, or another browser built on Chromium. On Linux, Helium, Brave, Edge, Vivaldi and Chromium are found by themselves; for any other, put the full path in `browser_path`. The auditor's browser has an empty profile, never yours. Without it the auditor says that the browser did not start.
 - A push is read from the text of the command. Seen are also a git alias, a variable set in the same command, a loop over names, and text given to a shell, as in `printf 'git push' | sh`. Not seen: a push inside a script file, a `make` target or a program, in a here-document for Python or another language, on another machine through `ssh`, or in a submodule.
 - After `(cd ../other && …); git push` the push is judged by the project in `../other`. When only the shell knows the folder, as in `cd $(mktemp -d)`, the push goes on, and Assay says that it did not check it.
+- Whether a test became weaker is first looked for in the diff by a program, which knows the usual words of a few languages. The auditor judges what it finds. A test that got weaker in another way has only the auditor's own eyes.
 
 ## Build
 
@@ -115,4 +117,4 @@ claude plugin install assay-linux@assay-local
 | `python tests/hooks.py` | Hooks and commands with real git and real memb, a stand-in for the auditor |
 | `python tests/shells.py` | Random commands: Assay sees a push exactly when Bash, or on Windows PowerShell, really runs one |
 | `python tests/live.py` | Real Claude Code sessions, on scratch data |
-| `python scripts/eval.py` | The auditor itself, on 49 cases with a known answer |
+| `python scripts/eval.py` | The auditor itself, on 51 cases with a known answer |

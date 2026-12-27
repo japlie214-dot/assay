@@ -22,6 +22,7 @@ mod shell;
 mod state;
 mod stats;
 mod verdict;
+mod weaker;
 
 pub const HELP: &str = "Assay checks every commit in the background and opens `git push` once it has passed.
 

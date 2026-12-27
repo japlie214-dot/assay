@@ -1154,6 +1154,16 @@ class Saved(Case):
         self.assertIn(one[:7], done.stderr)
         self.assertIn(two[:7], done.stderr)
 
+    def test_a_weaker_test_is_shown_to_the_auditor(self):
+        self.stand_in({})
+        self.on()
+        self.commit("Tests", test_app="import app\nassert app.a == 1\nassert app.b == 2\n")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        self.assertNotIn("may have become weaker", self.calls()[-1]["said"])
+        self.commit("Fix", test_app="import app\nassert app.a == 1\n")
+        self.assertEqual(self.assay("audit").returncode, 0)
+        self.assertIn("- `test_app.py`: 1 check went and 0 came, among them `assert app.b == 2`", self.calls()[-1]["said"])
+
     def test_aliases_and_unknown_names(self):
         self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
         self.on()

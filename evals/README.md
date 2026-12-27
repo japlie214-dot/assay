@@ -9,8 +9,8 @@
 | H | 10 bugs that the tests miss and the first use shows | written for Assay |
 | I | 5 changes that break a check of the identity | written for Assay |
 | J | 5 changes that come close to one and do not break it | written for Assay |
-| K | 7 bugs in places that are easy to pass over: a test that misses its repair, a new way into old code, a missing setting, a reader in another language, an example in the README, a protocol, the console of a page | written for Assay 0.1.3 |
-| L | 7 clean changes, one beside each of K | written for Assay 0.1.3 |
+| K | 8 bugs in places that are easy to pass over: a test that misses its repair, a new way into old code, a missing setting, a reader in another language, an example in the README, a protocol, the console of a page, checks taken out on the way | written for Assay 0.1.3 and 0.5.1 |
+| L | 8 clean changes, one beside each of K | written for Assay 0.1.3 and 0.5.1 |
 
 A clean case must really be clean. When a "false alarm" turns out to be true, the case is repaired and not the auditor. That happened three times before 0.1.0, and three times with the cases of 0.1.3:
 

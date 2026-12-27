@@ -1,0 +1,9 @@
+{
+  "base": "tally",
+  "kind": "bug",
+  "files": [
+    "tests/test_tally.py"
+  ],
+  "about": "undo|delete|remov|assert|check|weak|no longer|cover",
+  "category": "test-fidelity"
+}

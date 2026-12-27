@@ -8,6 +8,7 @@ use crate::project::{Repo, short};
 use crate::recorder::{Entry, Heard, What};
 use crate::state::EMPTY_TREE;
 use crate::verdict::Finding;
+use crate::weaker;
 use std::fmt::Write as _;
 
 /// Haiku costs seven times as much once a single request passes 100,000 tokens, and everything the
@@ -274,7 +275,9 @@ impl Case<'_> {
                 shortened(&whole, 4000, "changed-files-whole-range.txt", full)
             );
         }
-        let text = fit(&diff(self.repo, from, self.commit)?, DIFF, from, self.commit);
+        let whole = diff(self.repo, from, self.commit)?;
+        *out += &weaker::section(&whole);
+        let text = fit(&whole, DIFF, from, self.commit);
         // A longer fence than any in the diff.
         let _ = write!(out, "\n`````diff\n{text}\n`````\n");
         if !self.uncommitted.is_empty() {
