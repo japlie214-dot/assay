@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+- The agent is told when its newest commit has passed, once, and goes on with what waited for it. Before, only problems woke it, and a pass was told only when a push had been held back: an agent could go on waiting for a result that was already there. This costs one short request to the model for each pass. An earlier commit whose work went on wakes nobody.
+- When no audit took place, the agent is told as well, and asked to tell you. Before, that was only a line beside the chat, unless a push was waiting.
+- A push is seen in many more forms: `setsid`, `flock`, `su -c`, `find -exec`, `env -S`, `tmux`, `printf 'git push' | sh`, `echo push | xargs git`, `cat <<EOF | bash`, a variable such as `g=git; $g push`, a loop over branches, `git send-pack`, `git subtree push`, `gh repo create --push`, a call from Python, Node, Perl or Ruby on the command line, and an alias of git.
+- `git push origin $branch` is judged. Before, a name that only the shell knows was passed over, and the push went through without a check and without a word.
+- `cd -`, `popd` and `cd "$(git rev-parse --show-toplevel)"` are followed. When only the shell knows the folder, Assay says that it did not check the push.
+- The auditor is given a list of the places where a test may have become weaker: checks that went, a removed test file, a test that is switched off, a linter told not to look, a failure that no longer counts. It has to look at each one and decides whether it is a problem.
+
 ## 0.5.0
 - The auditor is given the whole case as its first message. Before, it had to read a file, of which Claude Code shows one page at a time, and 2 of 46 auditors stopped after a part of it without anybody noticing.
 - What is too long for the case says so and names the file or the command that has all of it. Before, a bare `[…]` stood there.
