@@ -14,7 +14,7 @@ use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
 
-const COMMITS: &str = "This project is checked by Assay: every commit is audited in the background, and `git push` opens once it has passed. Nothing to do for it and nothing to mention; problems come to you by themselves.
+const COMMITS: &str = "This project is checked by Assay: every commit is audited in the background, and `git push` opens once it has passed. Nothing to do for it and nothing to mention. The result of your newest commit comes to you by itself, a pass too: do not wait or ask for it.
 Commit messages: the first line says what is different for the user, in plain words. Then, unless the change is trivial, short lines `Why: <reason>`, `Check: <command or steps, and what should happen>`, `On purpose: <an odd choice, if any>`, `Not tested: <what is unsure>`.";
 
 pub fn start(part: &str, event: &Event) -> Result<Answer, String> {

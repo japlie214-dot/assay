@@ -356,6 +356,18 @@ pub fn no_longer_awaited(project: &Project, commit: &str) -> Result<bool, String
     Ok(true)
 }
 
+/// Whether the work went on after this commit, so that a later audit has told, or will tell, how it ended.
+/// Standing on another branch that needs no audit is not that.
+pub fn is_overtaken(project: &Project, outcome: &Outcome) -> bool {
+    let repo = &project.repo;
+    let Some(head) = repo.head().filter(|h| *h != outcome.commit) else { return false };
+    let Ok(state) = State::read(&project.dir()) else { return false };
+    match state.outcome(&head) {
+        Some(later) => later.at > outcome.at,
+        None => state.unchecked(repo, &head).is_ok_and(|u| !u.is_empty()),
+    }
+}
+
 /// Takes the result for telling it: true for the first who asks.
 pub fn claim(dir: &Path, commit: &str) -> Result<bool, String> {
     State::change(dir, |s| {

@@ -607,8 +607,9 @@ class Audit(Case):
         self.on()
         self.commit("One", app="1\n")
         done = self.tool("git commit -m One")
-        self.assertEqual(done.returncode, 0)
-        self.assertIn("No audit took place", json.loads(done.stdout)["systemMessage"])
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("No audit took place", done.stderr)
+        self.assertIn("Tell the user", done.stderr)
         self.assertEqual(self.gate("git push")[0], "open")
 
     FAIL = {"verdict": {"result": "fail", "findings": [finding()]}}
@@ -681,7 +682,7 @@ class Audit(Case):
         self.stand_in(self.FAIL, self.WITHDRAWN)
         self.on()
         self.round("One", "print(5)\n")
-        self.assertEqual(self.round("Again\n\nDispute F1: the user asked for five", "print(5)\n").returncode, 0)
+        self.assertIn("Assay passed", self.round("Again\n\nDispute F1: the user asked for five", "print(5)\n").stderr)
         self.assertIsNone(self.gate("git push"))
 
     def test_new_problems_until_round_five(self):  # A7
@@ -731,7 +732,7 @@ class Audit(Case):
             p.stdin.close()
             waits.append(p)
             time.sleep(0.8)
-        said = [p.stdout.read() for p in waits]
+        said = [p.stdout.read() + p.stderr.read() for p in waits]
         for p in waits:
             p.wait()
             p.stdout.close()
@@ -1091,8 +1092,67 @@ class Saved(Case):
         self.commit("One", app="1\n")
         self.assertEqual(self.gate("git push")[0], "deny")
         self.assertEqual(self.assay("audit").returncode, 0)
-        self.commit("Two", app="2\n")
-        self.assertEqual(self.tool("git commit").returncode, 0)
+        done = self.tool("git commit")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_a_pass_of_the_newest_commit_is_told_once(self):
+        """Nobody tried to push. An agent once went on waiting for a pass that had long been there."""
+        self.stand_in({})
+        self.on()
+        one = self.commit("One", app="1\n")
+        done = self.tool("git commit")
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn(f"Assay passed {one[:7]}. It may be pushed.", done.stderr)
+        self.assertIn("a pass is no request to push", done.stderr)
+        again = self.tool("git status")
+        self.assertEqual((again.returncode, again.stdout, again.stderr), (0, "", ""))
+        self.assertNotIn("Assay passed", self.session()[0])
+
+    def test_a_pass_of_earlier_work_wakes_nobody(self):
+        """The commit after it is audited by itself and brings the news."""
+        self.stand_in({"wait": 4})
+        self.on()
+        one = self.commit("One", app="1\n")
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.tool, "git commit")
+            until(lambda: self.calls())
+            two = self.commit("Two", app="2\n")
+            second = pool.submit(self.tool, "git commit")
+            first, second = first.result(), second.result()
+        self.assertEqual((first.returncode, first.stderr), (0, ""))
+        self.assertIn(one[:7], json.loads(first.stdout)["systemMessage"])
+        self.assertEqual(second.returncode, 2)
+        self.assertIn(f"Assay passed {two[:7]}", second.stderr)
+
+    def test_a_pass_is_told_on_another_branch_too(self):
+        """Back on a branch that needs no audit, nothing else would bring the news."""
+        self.stand_in({"wait": 3})
+        self.on()
+        self.git("switch", "-qc", "work")
+        self.commit("One", app="1\n")
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.tool, "git commit")
+            until(lambda: self.calls())
+            self.git("switch", "-q", "main")
+            self.assertEqual(first.result().returncode, 2)
+
+    def test_two_projects_in_one_command(self):
+        self.stand_in({})
+        self.on()
+        one = self.commit("One", app="1\n")
+        other = self.room / "other"
+        for words in (["init", "-q", "-b", "main", str(other)], ["-C", str(other), "config", "user.name", "t"], ["-C", str(other), "config", "user.email", "t@example.invalid"],
+                      ["-C", str(other), "commit", "-q", "--allow-empty", "-m", "Start"]):
+            subprocess.run(["git", *words], check=True, capture_output=True)
+        self.assertEqual(self.assay("init", "--name", "other", cwd=other).returncode, 0)
+        (other / "b.py").write_text("1\n")
+        for words in (["add", "-A"], ["commit", "-qm", "Other"]):
+            subprocess.run(["git", *words], cwd=other, check=True, capture_output=True)
+        two = subprocess.run(["git", "rev-parse", "HEAD"], cwd=other, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+        done = self.tool(f"git commit -m One; git -C {other.as_posix()} commit -m Other")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(one[:7], done.stderr)
+        self.assertIn(two[:7], done.stderr)
 
     def test_aliases_and_unknown_names(self):
         self.stand_in({"verdict": {"result": "fail", "findings": [finding()]}})
@@ -1152,17 +1212,18 @@ class Swarm(Case):
             commits.append(subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, check=True, capture_output=True, encoding="utf-8").stdout.strip())
         # From the third call on, every one of them fails.
         answers = self.at_once([self.done(n) for n in range(self.MANY)])
-        self.assertEqual(sorted(code for *_, code in answers), [0, 0] + [2] * (self.MANY - 2), answers)
+        self.assertEqual([code for *_, code in answers], [2] * self.MANY, answers)
         for (out, err, code), commit in zip(answers, commits):
-            text = err if code else json.loads(out)["systemMessage"]
-            self.assertIn(commit[:7], text)
-            self.assertFalse([c for c in commits if c != commit and c[:7] in text], "somebody else's result")
+            self.assertIn(commit[:7], err)
+            self.assertFalse([c for c in commits if c != commit and c[:7] in err], "somebody else's result")
+        passed = ["Assay passed" in err for _, err, _ in answers]
+        self.assertEqual(sum(passed), 2)
         state = self.state()
         self.assertEqual({o["commit"] for o in state["outcomes"]}, set(commits))
         self.assertEqual((state["wanted"], state["running"]), ([], None))
         self.assertEqual(len(self.calls()), self.MANY)
-        for (*_, code), n in zip(answers, range(self.MANY)):
-            self.assertEqual(self.gate(f"git push origin agent{n}") is None, code == 0, n)
+        for n, is_open in enumerate(passed):
+            self.assertEqual(self.gate(f"git push origin agent{n}") is None, is_open, n)
         self.assertEqual(len(self.nodes("assay-verdict")), self.MANY)
         self.assertFalse((self.home / "errors.log").exists())
 

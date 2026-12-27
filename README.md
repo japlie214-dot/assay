@@ -2,7 +2,7 @@
 
 A Claude Code plugin that checks every commit the way a careful person would. It reads the change, runs the tests, uses the software by hand, and asks one more question that tests cannot answer: **is this still true to what the project wants to be?**
 
-You work as usual. After each commit an auditor starts in the background: a clean Claude Code process of its own, without your plugins, settings or memories, in its own copy of the commit. If it finds a problem, the working agent hears about it by itself, repairs it and commits again. `git push` opens once the commit has passed. The commit itself is never blocked.
+You work as usual. After each commit an auditor starts in the background: a clean Claude Code process of its own, without your plugins, settings or memories, in its own copy of the commit. If it finds a problem, the working agent hears about it by itself, repairs it and commits again. When the newest commit has passed, the agent is told that too, once, so that it can go on with what waited. `git push` opens once the commit has passed. The commit itself is never blocked.
 
 ## Install
 
@@ -25,6 +25,7 @@ Two things make audits much better, and Claude drafts both when you ask:
 
 - A push that is held back for a few minutes, with the reason.
 - Now and then one question from Claude, in plain words. Claude repairs what an audit finds by itself, for as many as five rounds. You are asked when the same problem survives two repairs, when Claude and the auditor disagree twice, or when the fifth round fails too.
+- Now and then Claude starts a turn by itself, because the audit of its newest commit has ended. After a pass it goes on with what waited for it, such as a push you asked for, or ends the turn at once. Each of these is one more short request to the model.
 - `git push` from your own terminal always works. Assay is a safety net, not a lock.
 
 To let a commit through as it is, type `! assay allow <commit> --reason "..."` in the chat (Claude gives you the line with the full path). When an agent writes that command, Assay refuses it. It can only read the text of a command, so this stops a shortcut and not an agent that sets out to get around it.

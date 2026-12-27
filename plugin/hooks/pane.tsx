@@ -43,7 +43,7 @@ async function isOpen($: EngineInterface): Promise<boolean> {
   return (await $.ui.panes()).some(pane => pane.id === PANE)
 }
 
-/** An audit ends without a word to the chat when it passes: one program waits for that, no clock. */
+/** The pane is drawn anew when an audit ends: one program waits for that, no clock. */
 async function waitForAudit($: EngineInterface): Promise<void> {
   if (isWaiting) return
   isWaiting = true

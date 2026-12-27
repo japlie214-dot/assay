@@ -8,7 +8,7 @@ use crate::runner::{self, Look, Waited};
 use crate::state::End;
 use crate::{files, shell};
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A little less than the hook's own limit in `hooks.json`.
 pub const LONGEST: Duration = Duration::from_secs(3540);
@@ -22,6 +22,9 @@ pub fn after(event: &Event) -> Result<Answer, String> {
     }
     // `git -C ../other commit` works on another working copy.
     for dir in shell::steps(command, event.text("tool_name") == "PowerShell").into_iter().filter_map(|s| s.dir) {
+        if shell::is_unknown(&here.join(&dir)) {
+            continue;
+        }
         if let Some(project) = Project::of(&here.join(dir))?
             && !projects.iter().any(|p| p.repo == project.repo)
         {
@@ -36,26 +39,60 @@ pub fn after(event: &Event) -> Result<Answer, String> {
             Err(why) => files::note_error("tool", &why),
         }
     }
-    let Some((project, commit)) = waits.into_iter().next() else { return Ok(Answer::default()) };
-    match runner::wait(&project, &commit, LONGEST)? {
-        Waited::Done(outcome) if runner::claim(&project.dir(), &commit)? => {
-            // Somebody tried to push since the last pass, perhaps before a repair: tell them it is open.
-            let is_open = matches!(outcome.end, End::Pass | End::Broken);
-            let quiet = is_open && !runner::no_longer_awaited(&project, &commit).unwrap_or(true);
-            Ok(if quiet {
-                Answer::json(json!({"systemMessage": outcome.text}))
-            } else {
-                Answer { wake: Some(outcome.text), json: None }
-            })
+    // Nearly always one; `git -C ../other commit` in the same command makes it two.
+    let end = Instant::now() + LONGEST;
+    let (mut news, mut quiet) = (Vec::new(), Vec::new());
+    for (project, commit) in waits {
+        match runner::wait(&project, &commit, end.saturating_duration_since(Instant::now())) {
+            Ok(Waited::Done(outcome)) => {
+                // Not written down as told, so the next session tells it. What the others brought is kept.
+                let is_mine = runner::claim(&project.dir(), &commit).unwrap_or_else(|why| {
+                    files::note_error("tool", &why);
+                    false
+                });
+                if !is_mine {
+                    continue;
+                }
+                let is_open = matches!(outcome.end, End::Pass | End::Broken);
+                // Somebody tried to push since the last pass, perhaps before a repair: tell them it is open.
+                let is_awaited = is_open && runner::no_longer_awaited(&project, &commit).unwrap_or(false);
+                if is_open && !is_awaited && runner::is_overtaken(&project, &outcome) {
+                    quiet.push(outcome.text);
+                } else if outcome.end == End::Pass {
+                    news.push(format!("{}\n{GO_ON}", outcome.text));
+                } else if outcome.end == End::Broken {
+                    news.push(format!("{}\n{TELL_THEM}", outcome.text));
+                } else {
+                    news.push(outcome.text);
+                }
+            }
+            Ok(Waited::Joined(_)) => {}
+            Ok(Waited::TooLong) => files::note_error(
+                "tool",
+                &format!(
+                    "the audit of {} took longer than {} minutes; its result comes with the next session or push",
+                    crate::project::short(&commit),
+                    LONGEST.as_secs() / 60
+                ),
+            ),
+            Err(why) => files::note_error("tool", &why),
         }
-        Waited::TooLong => Err(format!(
-            "the audit of {} took longer than {} minutes; its result comes with the next session or push",
-            crate::project::short(&commit),
-            LONGEST.as_secs() / 60
-        )),
-        _ => Ok(Answer::default()),
     }
+    Ok(if !news.is_empty() {
+        news.append(&mut quiet);
+        Answer { wake: Some(news.join("\n\n")), json: None }
+    } else if !quiet.is_empty() {
+        Answer::json(json!({"systemMessage": quiet.join("\n")}))
+    } else {
+        Answer::default()
+    })
 }
+
+/// A pass wakes the agent, and most of the time there is nothing left to do.
+const GO_ON: &str = "If something waited for this, go on with it now. If not, end your turn without a word about it: a pass is no request to push, and the user need not hear of it.";
+
+/// The agent hears this one, and silence toward the person would look like a pass.
+const TELL_THEM: &str = "Tell the user in one sentence that nobody has checked it, and why.";
 
 fn what(event: &Event) -> What {
     let failed = event.text("hook_event_name") == "PostToolUseFailure";
